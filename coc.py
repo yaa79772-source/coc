@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第二十六版(v26)：双主题+完整美化 / Enter发送 / 长按消息菜单 / 状态面板
+# CoC AI 跑团助手 第二十七版(v27)：双视角记忆 / 调查板仅玩家可见 / 进度追踪
 # 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
@@ -162,6 +162,25 @@ def module_paths(sid):
 def board_path(sid):
     return os.path.join(BASE_DIR, "board_%s.json" % sid)
 
+def memory_paths(sid):
+    return (os.path.join(BASE_DIR, "mem_kp_%s.txt" % sid), os.path.join(BASE_DIR, "mem_pl_%s.txt" % sid))
+
+def progress_path(sid):
+    return os.path.join(BASE_DIR, "progress_%s.txt" % sid)
+
+def _read_text(p):
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            return ""
+    return ""
+
+def _write_text(p, t):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(t or "")
+
 def ensure_current_save():
     d = load_saves()
     if not d.get("saves"):
@@ -229,15 +248,7 @@ def load_module():
     if not sid:
         return {"text": "", "notes": ""}
     mt, mn = module_paths(sid)
-    text = ""
-    notes = ""
-    if os.path.exists(mt):
-        with open(mt, "r", encoding="utf-8") as f:
-            text = f.read()
-    if os.path.exists(mn):
-        with open(mn, "r", encoding="utf-8") as f:
-            notes = f.read()
-    return {"text": text, "notes": notes}
+    return {"text": _read_text(mt), "notes": _read_text(mn)}
 
 def save_module_text(text):
     d = load_saves()
@@ -245,8 +256,7 @@ def save_module_text(text):
     if not sid:
         return
     mt, _ = module_paths(sid)
-    with open(mt, "w", encoding="utf-8") as f:
-        f.write(text)
+    _write_text(mt, text)
 
 def save_module_notes(notes):
     d = load_saves()
@@ -254,8 +264,7 @@ def save_module_notes(notes):
     if not sid:
         return
     _, mn = module_paths(sid)
-    with open(mn, "w", encoding="utf-8") as f:
-        f.write(notes)
+    _write_text(mn, notes)
 
 def load_board():
     d = load_saves()
@@ -287,6 +296,37 @@ def save_board(data):
         b[k] = v if isinstance(v, list) else []
     with open(board_path(sid), "w", encoding="utf-8") as f:
         json.dump(b, f, ensure_ascii=False, indent=2)
+
+def get_memory():
+    sid = load_saves().get("current")
+    if not sid:
+        return {"kp": "", "pl": ""}
+    kp_p, pl_p = memory_paths(sid)
+    return {"kp": _read_text(kp_p), "pl": _read_text(pl_p)}
+
+def set_memory(kp, pl):
+    sid = load_saves().get("current")
+    if not sid:
+        return {"ok": False, "error": "没有当前团"}
+    kp_p, pl_p = memory_paths(sid)
+    if kp is not None:
+        _write_text(kp_p, kp)
+    if pl is not None:
+        _write_text(pl_p, pl)
+    return {"ok": True}
+
+def get_progress():
+    sid = load_saves().get("current")
+    if not sid:
+        return {"text": ""}
+    return {"text": _read_text(progress_path(sid))}
+
+def set_progress(text):
+    sid = load_saves().get("current")
+    if not sid:
+        return {"ok": False, "error": "没有当前团"}
+    _write_text(progress_path(sid), text)
+    return {"ok": True}
 
 def api_saves_list():
     d = load_saves()
@@ -335,8 +375,8 @@ def api_save_delete(sid):
     d = load_saves()
     d["saves"] = [s for s in d["saves"] if s["id"] != sid]
     mt, mn = module_paths(sid)
-    bp = board_path(sid)
-    for p in (mt, mn, bp):
+    kp_p, pl_p = memory_paths(sid)
+    for p in (mt, mn, board_path(sid), kp_p, pl_p, progress_path(sid)):
         try:
             if os.path.exists(p):
                 os.remove(p)
@@ -388,26 +428,15 @@ def api_export():
 def build_backup():
     d = load_saves()
     backup = {
-        "app": "coc-kp", "version": 1, "exported": now_str(),
+        "app": "coc-kp", "version": 2, "exported": now_str(),
         "config": load_config(), "partner": load_partner(),
         "characters": load_chars(), "saves": d,
-        "modules": {}, "boards": {},
+        "modules": {}, "boards": {}, "memories": {}, "progress": {},
     }
     for s in d.get("saves", []):
         sid = s["id"]
         mt, mn = module_paths(sid)
-        text = ""
-        notes = ""
-        try:
-            if os.path.exists(mt):
-                with open(mt, "r", encoding="utf-8") as f:
-                    text = f.read()
-            if os.path.exists(mn):
-                with open(mn, "r", encoding="utf-8") as f:
-                    notes = f.read()
-        except Exception:
-            pass
-        backup["modules"][sid] = {"text": text, "notes": notes}
+        backup["modules"][sid] = {"text": _read_text(mt), "notes": _read_text(mn)}
         bp = board_path(sid)
         if os.path.exists(bp):
             try:
@@ -415,6 +444,9 @@ def build_backup():
                     backup["boards"][sid] = json.load(f)
             except Exception:
                 pass
+        kp_p, pl_p = memory_paths(sid)
+        backup["memories"][sid] = {"kp": _read_text(kp_p), "pl": _read_text(pl_p)}
+        backup["progress"][sid] = _read_text(progress_path(sid))
     return backup
 
 def restore_backup(backup):
@@ -432,19 +464,26 @@ def restore_backup(backup):
             save_saves(d)
             modules = backup.get("modules", {}) or {}
             boards = backup.get("boards", {}) or {}
+            memory = backup.get("memories", {}) or {}
+            progress = backup.get("progress", {}) or {}
             for s in d.get("saves", []):
                 sid = s["id"]
                 mod = modules.get(sid)
                 if isinstance(mod, dict):
                     mt, mn = module_paths(sid)
-                    with open(mt, "w", encoding="utf-8") as f:
-                        f.write(mod.get("text", "") or "")
-                    with open(mn, "w", encoding="utf-8") as f:
-                        f.write(mod.get("notes", "") or "")
+                    _write_text(mt, mod.get("text", "") or "")
+                    _write_text(mn, mod.get("notes", "") or "")
                 bd = boards.get(sid)
                 if isinstance(bd, dict):
                     with open(board_path(sid), "w", encoding="utf-8") as f:
                         json.dump(bd, f, ensure_ascii=False, indent=2)
+                mem = memory.get(sid)
+                if isinstance(mem, dict):
+                    kp_p, pl_p = memory_paths(sid)
+                    _write_text(kp_p, mem.get("kp", "") or "")
+                    _write_text(pl_p, mem.get("pl", "") or "")
+                if sid in progress:
+                    _write_text(progress_path(sid), progress.get(sid, "") or "")
         load_session()
         return {"ok": True}
     except Exception as e:
@@ -495,12 +534,16 @@ def build_board_text():
 
 def get_messages():
     msgs = [{"role": "system", "content": build_system_prompt()}]
-    board_text = build_board_text()
-    if board_text:
-        msgs.append({"role": "system", "content": "【玩家已记录的世界状态（你的设定），请保持前后一致，不要与之矛盾】\n" + board_text})
+    # KP 专属记忆（可含剧透/真相），只有 KP 能看到
+    mem = get_memory().get("kp", "").strip()
+    if mem:
+        msgs.append({"role": "system", "content": "【KP的秘密记忆 —— 玩家不可见，包含模组真相、伏笔、幕后信息。请牢记并在带团时保持前后一致，但绝不要直接向玩家透露未经揭示的内容】\n" + mem})
     module_notes = load_module()["notes"].strip()
     if module_notes:
         msgs.append({"role": "system", "content": "【本次模组的KP带团手册】\n" + module_notes + "\n\n请严格按照本手册带团：CG部分原样念给玩家、执行所有强制检定、线索等玩家调查后再揭示、不要偏离模组剧情。"})
+    prog = get_progress().get("text", "").strip()
+    if prog:
+        msgs.append({"role": "system", "content": "【当前模组进度 —— 这是本团已经进行到的位置。请据此判断下一步该推进到哪个节点，不要跳步、不要倒退、也不要重复已经发生过的剧情】\n" + prog})
     if session.get("summary"):
         msgs.append({"role": "user", "content": "【之前剧情的摘要】\n" + session["summary"] + "\n\n请基于以上摘要继续主持。"})
         msgs.append({"role": "assistant", "content": "（了解了之前的剧情，继续主持。）"})
@@ -527,17 +570,19 @@ def prepare_module(cfg):
     if len(text) > 25000:
         text = text[:25000] + "\n（模组过长，已截断）"
     prompt = (
-        "请通读以下模组文本，生成一份详细的KP带团手册。\n"
+        "请通读以下模组文本，生成一份详细、可供KP全程追踪进度的带团手册。\n"
         "【生成要求，非常重要】\n"
         "1. CG原文：模组中所有「读给玩家听」的场景描述、开场白、结尾文字，必须【原样照抄】，用【CG】标记，绝对不要改写、删减或概括。\n"
-        "2. 强制检定：列出模组中所有明确要求的检定点，用【检定】标记。\n"
-        "3. 线索：列出所有线索，注明玩家需要做什么、过什么检定才能发现。\n"
-        "4. NPC：列出重要NPC、他们的立场和掌握的信息。\n"
+        "2. 强制检定：列出模组中所有明确要求的检定点，用【检定】标记，写清成功/失败分别意味着什么。\n"
+        "3. 线索：列出所有线索，注明玩家需要做什么、过什么检定才能发现，以及这条线索指向哪里。\n"
+        "4. NPC：列出重要NPC、他们的立场、掌握的信息、可能的反应。\n"
         "5. 关键事件与触发条件。\n"
-        "6. 可能的结局。\n"
-        "【优先级】CG原文最优先保留。总长控制在2000字以内。不要用Markdown格式。"
+        "6. 可能的结局，以及达成各个结局的条件。\n"
+        "7. 【带团流程节点表】按时间顺序把整个模组拆成「节点1、节点2、节点3……」，每个节点必须包含：进入该节点的触发条件、该节点会发生什么、玩家可以获得的线索或信息、该节点结束后玩家应当处于什么状态。这是KP判断进度用的骨架，必须完整、按顺序、不遗漏。\n"
+        "8. 【秘密与真相】单独列出一节，写清幕后的真相、怪物/邪教的真实目的、玩家目前还不知道的内幕。这一节只给KP看。\n"
+        "【优先级】CG原文最优先保留。总长控制在2500字以内。不要用Markdown格式，不要用表格。"
     )
-    msgs = [{"role": "system", "content": "你是CoC跑团的备团助手。"},
+    msgs = [{"role": "system", "content": "你是CoC跑团的备团助手，擅长把模组整理成KP可照着跑、可追踪进度的流程手册。"},
             {"role": "user", "content": "模组文本如下：\n" + text + "\n\n" + prompt}]
     notes = call_llm(cfg, msgs)
     if notes and not notes.startswith("⚠️"):
@@ -1063,7 +1108,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v26</title>
+<title>CoC AI 跑团助手 v27</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#ffffff; --soft:#f6f6f6; --line:#ececec; --text:#111111; --dim:#8e8e8e;
@@ -1078,7 +1123,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
   body{background:var(--bg);color:var(--text);font-family:var(--font-family);height:100vh;height:100dvh;overflow:hidden;font-size:var(--font-size);-webkit-font-smoothing:antialiased;background-size:cover;background-position:center;background-attachment:fixed}
   #bgDim{position:fixed;inset:0;pointer-events:none;z-index:0}
-  #app{display:flex;height:100vh;height:100dvh;position:relative;z-index:1}
+  #app{display:flex;height:100vh;height:100dvh;position:relative;z-index:1;overflow:hidden}
   /* 桌面侧栏 */
   #sidebar{width:212px;flex-shrink:0;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 12px 14px}
   .side-logo{display:flex;align-items:center;gap:9px;padding:0 10px 22px;font-size:16px;font-weight:700;letter-spacing:.4px}
@@ -1092,7 +1137,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .side-bottom{border-top:1px solid var(--line);padding-top:12px;margin-top:8px}
   .side-bottom button{width:100%;background:none;border:1px solid var(--line);color:var(--dim);padding:9px;border-radius:10px;font-size:13px;cursor:pointer;font-family:inherit}
   .side-bottom button:hover{color:var(--text);border-color:#d6d6d6}
-  #main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+  #main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg);overflow:hidden}
   header{height:54px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--panel)}
   .brand{display:flex;align-items:baseline;gap:10px;min-width:0}
   .brand h1{font-size:15px;font-weight:700;letter-spacing:.6px;white-space:nowrap}
@@ -1133,9 +1178,9 @@ HTML_PAGE = r'''<!DOCTYPE html>
   body.skin-ins #btnKpReply{background-image:var(--ins)}
   #help{font-size:10px;color:#b5b5b5;margin-top:8px;text-align:center;letter-spacing:.2px}
   /* 通用页面 */
-  #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView{flex:1;display:none;overflow-y:auto;padding:20px}
+  #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView{flex:1;display:none;overflow-y:auto;overflow-x:hidden;padding:20px;min-width:0}
   #charView{padding:0}
-  .char-wrap{display:flex;height:100%}
+  .char-wrap{display:flex;height:100%;min-width:0}
   .char-side{width:192px;flex-shrink:0;border-right:1px solid var(--line);padding:20px 12px 20px 18px;overflow-y:auto}
   .char-side h3{font-size:11px;color:var(--dim);letter-spacing:.6px;margin-bottom:10px}
   .char-item{padding:9px 12px;border-radius:10px;margin-bottom:3px;cursor:pointer;font-size:13px;color:#666;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1143,7 +1188,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .char-item.current{background:var(--soft);color:var(--text);font-weight:600}
   .char-side button{width:100%;background:none;border:1px dashed #dcdcdc;color:var(--dim);padding:9px;border-radius:10px;cursor:pointer;margin-top:6px;font-size:13px;font-family:inherit}
   .char-side button:hover{color:var(--text);border-color:#c4c4c4}
-  .char-main{flex:1;overflow-y:auto;padding:20px 22px 30px}
+  .char-main{flex:1;overflow-y:auto;overflow-x:hidden;padding:20px 22px 30px;min-width:0}
   .char-panel{display:none}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
   .card h2{font-size:13px;font-weight:700;letter-spacing:.5px;color:var(--text);margin-bottom:12px}
@@ -1177,7 +1222,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .btnDelChar{background:none;color:#c0392b;border:1px solid #f0d8d8}
   .btnSetCur{background:none;color:#444;border:1px solid var(--line)}
   /* 存档 / 模组 / 面板 */
-  .save-panel,.module-panel{max-width:720px;margin:0 auto}
+  .save-panel,.module-panel{max-width:720px;margin:0 auto;width:100%;min-width:0}
   .save-panel h2,.module-panel h2{font-size:14px;font-weight:700;letter-spacing:.5px;margin-bottom:14px}
   .save-actions{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
   .save-actions input{flex:1;min-width:150px;background:var(--soft);border:1px solid transparent;color:var(--text);padding:10px 14px;border-radius:12px;font-size:13px;outline:none}
@@ -1193,10 +1238,10 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .save-item button{background:none;border:1px solid var(--line);color:#555;padding:6px 12px;border-radius:16px;cursor:pointer;font-size:12px;font-family:inherit}
   .save-item button.del{color:#c0392b;border-color:#f0d8d8}
   .save-item button:disabled{opacity:.45;cursor:default}
-  .module-step{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+  .module-step{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px;min-width:0}
   .module-step>label{display:block;font-size:11px;color:var(--dim);margin:8px 0 5px;letter-spacing:.3px}
   .module-step>label:first-child{margin-top:0}
-  .module-step textarea{width:100%;height:130px;background:var(--soft);border:1px solid transparent;color:var(--text);padding:11px 13px;border-radius:12px;font-size:13px;resize:vertical;outline:none;font-family:inherit;line-height:1.7}
+  .module-step textarea{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:11px 13px;border-radius:12px;font-size:13px;resize:vertical;outline:none;font-family:inherit;line-height:1.7;height:130px}
   .module-step select{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;outline:none;font-family:inherit}
   .module-step button{margin-top:12px;background:var(--accent);color:#fff;border:none;padding:9px 18px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
   body.skin-ins .module-step>button{background-image:var(--ins)}
@@ -1206,23 +1251,23 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .module-step input[type=text]{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;outline:none;font-family:inherit}
   .colorgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
   .colorgrid input[type=color]{width:100%;height:34px;border:1px solid var(--line);border-radius:9px;background:none;padding:2px;cursor:pointer}
-  #moduleNotes{margin-top:10px;white-space:pre-wrap;font-size:13px;line-height:1.8;background:var(--soft);border-radius:12px;padding:12px 14px;min-height:60px}
+  #moduleNotes{margin-top:10px;white-space:pre-wrap;font-size:13px;line-height:1.8;background:var(--soft);border-radius:12px;padding:12px 14px;min-height:60px;max-height:420px;overflow-y:auto;word-break:break-word}
   #partnerSaveBtn,#btnSaveKpPersona{background:var(--accent);color:#fff;border:none;padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
   body.skin-ins #partnerSaveBtn,body.skin-ins #btnSaveKpPersona{background-image:var(--ins)}
   .btn-secondary{background:none;color:#555;border:1px solid var(--line);padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;margin-top:10px;font-family:inherit}
-  /* 主题卡片 */
+  /* 主题卡片（纯文字，无预览条） */
   .skins{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .skin-card{border:1px solid var(--line);border-radius:14px;padding:10px;cursor:pointer;background:var(--panel);transition:border-color .15s}
+  .skin-card{border:1px solid var(--line);border-radius:14px;padding:14px 14px;cursor:pointer;background:var(--panel);transition:border-color .15s}
   .skin-card:hover{border-color:#d0d0d0}
   .skin-card.sel{border-color:#111;box-shadow:inset 0 0 0 1px #111}
   body.skin-ins .skin-card.sel{border-color:#dc2743;box-shadow:inset 0 0 0 1px #dc2743}
-  .skin-prev{height:64px;border-radius:10px;background:#fafafa;border:1px solid #f0f0f0;padding:10px;display:flex;flex-direction:column;justify-content:center;gap:6px;overflow:hidden}
-  .skin-prev i{display:block;height:9px;border-radius:6px}
-  .skin-prev i.l{width:60%;background:#e8e8e8}
-  .skin-prev i.r{width:42%;margin-left:auto;background:#111}
-  .skin-card[data-skin="ins"] .skin-prev i.r{background-image:var(--ins)}
-  .skin-name{font-size:12px;font-weight:600;margin-top:9px}
-  .skin-desc{font-size:10px;color:var(--dim);margin-top:2px}
+  .skin-name{font-size:13px;font-weight:600}
+  .skin-desc{font-size:11px;color:var(--dim);margin-top:4px;line-height:1.6}
+  /* 记忆页标签 */
+  .tabs{display:flex;gap:8px;margin-bottom:12px}
+  .tabs .tab{flex:1;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:#666;font-size:13px;cursor:pointer;font-family:inherit}
+  .tabs .tab.active{background:var(--soft);color:var(--text);border-color:#111;font-weight:600}
+  body.skin-ins .tabs .tab.active{border-color:#dc2743}
   /* 调查板 */
   .board-item{display:flex;align-items:center;gap:6px;padding:7px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:var(--panel);font-size:13px}
   .board-item span{flex:1;word-break:break-word}
@@ -1286,7 +1331,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
     .char-main{padding:14px 14px 24px}
     .skillgrid{grid-template-columns:repeat(2,1fr)}
     .grid{grid-template-columns:repeat(2,1fr)}
-    #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView{padding:14px}
+    #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView{padding:14px}
     header{padding:0 14px;height:50px}
     .brand h1{font-size:14px}
     #chat{padding:16px 14px 8px}
@@ -1315,6 +1360,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
       <button data-nav="Chat" class="active"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>跑团</button>
       <button data-nav="Char"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg>角色卡</button>
       <button data-nav="Board"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 10h17M10 10v9.5"/></svg>调查板</button>
+      <button data-nav="Memory"><svg viewBox="0 0 24 24"><path d="M12 3.5a6.5 6.5 0 0 1 6.5 6.5c0 2.4-1.3 3.6-2 4.4V19h-9v-4.6c-.7-.8-2-2-2-4.4A6.5 6.5 0 0 1 12 3.5z"/><path d="M9.5 21.5h5"/></svg>记忆</button>
       <button data-nav="Module"><svg viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5z"/><path d="M9 3v18"/></svg>模组</button>
       <button data-nav="KpPersona"><svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5"/><path d="M3.5 10.5h17M7.5 6.5l1.6 4M12 6.5l1.6 4M16.5 6.5l1.6 4"/></svg>KP人设</button>
       <button data-nav="Partner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M18.5 8v5M16 10.5h5"/></svg>伙伴</button>
@@ -1363,11 +1409,34 @@ HTML_PAGE = r'''<!DOCTYPE html>
 
     <div id="boardView">
       <div class="module-panel">
-        <h2>调查板 · 会喂给 KP 的世界记忆</h2>
+        <h2>调查板 · 仅你自己可见</h2>
+        <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:12px">这里只是你自己的调查笔记，不会发送给 KP，也不会影响 KP 的判断。</p>
         <div class="module-step"><label>已知线索</label><div class="board-list" data-type="clues"></div><div class="board-add"><input data-add="clues" placeholder="添加线索..."><button data-addbtn="clues">＋</button></div></div>
         <div class="module-step"><label>认识的 NPC</label><div class="board-list" data-type="npcs"></div><div class="board-add"><input data-add="npcs" placeholder="添加 NPC..."><button data-addbtn="npcs">＋</button></div></div>
         <div class="module-step"><label>当前目标</label><div class="board-list" data-type="goals"></div><div class="board-add"><input data-add="goals" placeholder="添加目标..."><button data-addbtn="goals">＋</button></div></div>
         <div class="module-step"><label>已知地点</label><div class="board-list" data-type="places"></div><div class="board-add"><input data-add="places" placeholder="添加地点..."><button data-addbtn="places">＋</button></div></div>
+      </div>
+    </div>
+
+    <div id="memoryView">
+      <div class="module-panel">
+        <h2>记忆 · 双视角</h2>
+        <div class="tabs">
+          <button class="tab active" data-tab="kp">KP 记忆（可含剧透）</button>
+          <button class="tab" data-tab="pl">玩家记忆（无剧透）</button>
+        </div>
+        <div class="module-step" id="memKpBox">
+          <label>给 KP 看的记忆</label>
+          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">可以写模组真相、幕后、伏笔、秘密、NPC 真实身份。这部分每次回复都会注入给 KP，但 KP 不会直接告诉玩家。</p>
+          <textarea id="memKp" style="height:240px" placeholder="例如：管家其实是邪教成员，地下室藏着仪式书；第三晚会有怪物出现..."></textarea>
+          <button id="btnSaveMemKp">保存 KP 记忆</button>
+        </div>
+        <div class="module-step" id="memPlBox" style="display:none">
+          <label>给玩家看的记忆</label>
+          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">只能写玩家已经知道的内容，严禁写模组未公开的秘密或任何剧透。这部分只给你自己看，不会发给 KP。</p>
+          <textarea id="memPl" style="height:240px" placeholder="例如：已经见过法医、拿到一把生锈的钥匙、听说码头最近有人失踪..."></textarea>
+          <button id="btnSaveMemPl">保存玩家记忆</button>
+        </div>
       </div>
     </div>
 
@@ -1376,6 +1445,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
         <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:12px;font-weight:400"></span></h2>
         <div class="module-step"><label>① 把模组全文粘贴到这里（当前存档专属）</label><textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea><button id="btnSaveModule">保存模组</button></div>
         <div class="module-step"><label>② 让 AI 通读模组，生成 KP 带团手册</label><button id="btnPrepareModule">生成带团手册</button><div id="moduleNotes">（还没有带团手册）</div></div>
+        <div class="module-step"><label>③ 当前进度（每次 KP 回复都会看到，用来提醒它带团带到了哪一步）</label><textarea id="moduleProgress" style="height:100px" placeholder="例如：已进入第2章「旧宅」，玩家刚进入一楼客厅，还未发现地下室的暗门。"></textarea><button id="btnSaveProgress">保存进度</button></div>
       </div>
     </div>
 
@@ -1405,7 +1475,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
           <label class="sec">导入备份<input id="btnRestore" type="file" accept=".json,application/json" style="display:none"></label>
         </div>
         <div id="saveList"></div>
-        <p style="color:var(--dim);font-size:11px;margin-top:12px;line-height:1.8">「导出全部备份」会把所有团、角色卡、模组、调查板打包成一个文件；「导入备份」可恢复。角色卡 / 伙伴 / KP 人设 / 外观为全局共用。</p>
+        <p style="color:var(--dim);font-size:11px;margin-top:12px;line-height:1.8">「导出全部备份」会把所有团、角色卡、模组、记忆、调查板打包成一个文件；「导入备份」可恢复。角色卡 / 伙伴 / KP 人设 / 外观为全局共用。</p>
       </div>
     </div>
 
@@ -1467,7 +1537,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
       <button data-nav="Chat" class="active"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg><span class="lbl">跑团</span></button>
       <button data-nav="Char"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg><span class="lbl">角色卡</span></button>
       <button data-nav="Board"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 10h17M10 10v9.5"/></svg><span class="lbl">调查板</span></button>
-      <button data-nav="Module"><svg viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5z"/><path d="M9 3v18"/></svg><span class="lbl">模组</span></button>
+      <button data-nav="Memory"><svg viewBox="0 0 24 24"><path d="M12 3.5a6.5 6.5 0 0 1 6.5 6.5c0 2.4-1.3 3.6-2 4.4V19h-9v-4.6c-.7-.8-2-2-2-4.4A6.5 6.5 0 0 1 12 3.5z"/><path d="M9.5 21.5h5"/></svg><span class="lbl">记忆</span></button>
       <button data-nav="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span class="lbl">更多</span></button>
     </nav>
   </div>
@@ -1476,6 +1546,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <div id="drawerMask"></div>
 <div id="drawer">
   <h3>更多</h3>
+  <button data-nav="Module"><svg viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5z"/><path d="M9 3v18"/></svg>模组</button>
   <button data-nav="KpPersona"><svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5"/><path d="M3.5 10.5h17"/></svg>KP 人设</button>
   <button data-nav="Partner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M18.5 8v5M16 10.5h5"/></svg>伙伴</button>
   <button data-nav="Save"><svg viewBox="0 0 24 24"><path d="M4 7.5A2 2 0 0 1 6 5.5h3.6l1.8 2H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>存档 / 团</button>
@@ -1518,7 +1589,7 @@ const input = document.getElementById('input');
 const FONT_OPTIONS = [['微软雅黑','"Microsoft YaHei", system-ui, sans-serif'],['宋体','SimSun, serif'],['楷体','KaiTi, STKaiti, serif'],['黑体','SimHei, sans-serif'],['Georgia','Georgia, serif'],['等宽','Consolas, monospace']];
 
 const SKINS = [
-  {id:'mono', name:'极简', desc:'黑白灰 · 克制留白'},
+  {id:'mono', name:'极简', desc:'黑白灰，克制留白'},
   {id:'ins',  name:'Ins',  desc:'黑白底 + 渐变强调'}
 ];
 const SKIN_DEFAULTS = {
@@ -1552,16 +1623,13 @@ function applyAppearance() {
   r.setProperty('--bubble-opacity', a.opacity);
   r.setProperty('--msg-width', a.msgWidth + '%');
   r.setProperty('--msg-gap', a.msgGap + 'px');
-  if (a.userGradient) { r.setProperty('--user-bubble', 'var(--ins)'); r.setProperty('--user-text', a.userText); }
-  else { r.setProperty('--user-bubble', a.userBubble); r.setProperty('--user-text', a.userText); }
+  if (a.userGradient) { r.setProperty('--user-bubble', 'var(--ins)'); }
+  else { r.setProperty('--user-bubble', a.userBubble); }
+  r.setProperty('--user-text', a.userText);
   r.setProperty('--kp-bubble', a.kpBubble); r.setProperty('--kp-text', a.kpText);
   r.setProperty('--partner-bubble', a.partnerBubble); r.setProperty('--partner-text', a.partnerText);
   document.body.classList.toggle('skin-ins', a.skin === 'ins');
-  if (a.bgImage) {
-    document.body.style.backgroundImage = 'url("' + a.bgImage + '")';
-  } else {
-    document.body.style.backgroundImage = 'none';
-  }
+  document.body.style.backgroundImage = a.bgImage ? 'url("' + a.bgImage + '")' : 'none';
   document.getElementById('bgDim').style.background = 'rgba(0,0,0,' + (a.bgDim / 100) + ')';
   const m = document.querySelector('meta[name="theme-color"]');
   if (m) m.setAttribute('content', a.bg || '#ffffff');
@@ -1574,7 +1642,7 @@ function buildSkinCards() {
     const d = document.createElement('div');
     d.className = 'skin-card' + (appearance.skin === s.id ? ' sel' : '');
     d.dataset.skin = s.id;
-    d.innerHTML = '<div class="skin-prev"><i class="l"></i><i class="l" style="width:48%"></i><i class="r"></i></div><div class="skin-name">' + s.name + '</div><div class="skin-desc">' + s.desc + '</div>';
+    d.innerHTML = '<div class="skin-name">' + s.name + '</div><div class="skin-desc">' + s.desc + '</div>';
     d.onclick = () => {
       appearance.skin = s.id;
       Object.assign(appearance, SKIN_DEFAULTS[s.id]);
@@ -1723,7 +1791,7 @@ async function kpReply() {
 async function partnerAct() {
   const typing = addTyping();
   const r = await fetch('/api/partner_act', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  const data = await r.json();
+  await r.json();
   if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
   await refreshChat();
 }
@@ -1732,9 +1800,9 @@ function openDrawer() { document.getElementById('drawer').classList.add('open');
 function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('drawerMask').style.display = 'none'; }
 document.getElementById('drawerMask').onclick = closeDrawer;
 function showPage(name) {
-  ['Chat','Char','Board','Module','KpPersona','Partner','Save','Appearance'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
+  ['Chat','Char','Board','Memory','Module','KpPersona','Partner','Save','Appearance'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
   document.querySelectorAll('.side-nav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
-  const inBottom = ['Chat','Char','Board','Module'];
+  const inBottom = ['Chat','Char','Board','Memory'];
   document.querySelectorAll('#bottomNav [data-nav]').forEach(b => {
     const n = b.dataset.nav;
     b.classList.toggle('active', n === name || (n === 'More' && inBottom.indexOf(name) < 0));
@@ -1746,6 +1814,7 @@ function goPage(nav) {
   showPage(nav);
   if (nav === 'Char') loadChars();
   if (nav === 'Board') loadBoard();
+  if (nav === 'Memory') loadMemory();
   if (nav === 'Module') loadModule();
   if (nav === 'KpPersona') loadKpPersona();
   if (nav === 'Partner') loadPartner();
@@ -1764,6 +1833,20 @@ document.getElementById('btnSaveCfg').onclick = async () => { await fetch('/api/
 async function loadMeta() { const r = await fetch('/api/meta'); const m = await r.json(); SKILLS = m.skills || []; OCCUPATIONS = m.occupations || {}; }
 async function loadKpPersona() { const r = await fetch('/api/kp_persona'); const d = await r.json(); document.getElementById('kpPersonaText').value = d.persona || ''; }
 document.getElementById('btnSaveKpPersona').onclick = async () => { await fetch('/api/kp_persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({persona: document.getElementById('kpPersonaText').value})}); alert('KP 人设已保存，会应用到所有团的 KP'); };
+
+async function loadMemory() { const r = await fetch('/api/memory'); const d = await r.json(); document.getElementById('memKp').value = d.kp || ''; document.getElementById('memPl').value = d.pl || ''; }
+document.querySelectorAll('#memoryView .tab').forEach(t => {
+  t.onclick = () => {
+    document.querySelectorAll('#memoryView .tab').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    const isKp = t.dataset.tab === 'kp';
+    document.getElementById('memKpBox').style.display = isKp ? 'block' : 'none';
+    document.getElementById('memPlBox').style.display = isKp ? 'none' : 'block';
+  };
+});
+document.getElementById('btnSaveMemKp').onclick = async () => { await fetch('/api/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kp: document.getElementById('memKp').value})}); alert('KP 记忆已保存'); };
+document.getElementById('btnSaveMemPl').onclick = async () => { await fetch('/api/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({pl: document.getElementById('memPl').value})}); alert('玩家记忆已保存'); };
+
 async function loadBoard() { const r = await fetch('/api/board'); board = await r.json(); renderBoard(); }
 function renderBoard() { ['clues','npcs','goals','places'].forEach(type => { const box = document.querySelector('.board-list[data-type="'+type+'"]'); if (!box) return; box.innerHTML = ''; (board[type]||[]).forEach((item, idx) => { const div = document.createElement('div'); div.className = 'board-item'; const sp = document.createElement('span'); sp.textContent = item; const edit = document.createElement('button'); edit.textContent = '改'; edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } }; const del = document.createElement('button'); del.className = 'del'; del.textContent = '×'; del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); }; div.appendChild(sp); div.appendChild(edit); div.appendChild(del); box.appendChild(div); }); }); }
 async function saveBoard() { await fetch('/api/board', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(board)}); }
@@ -1942,7 +2025,7 @@ document.addEventListener('click', (e) => { if (!msgMenu.contains(e.target)) hid
 function pinToBoard(text) {
   const sel = prompt('把这条记入调查板哪一类？\n1=线索  2=NPC  3=目标  4=地点', '1');
   const map = {'1':'clues','2':'npcs','3':'goals','4':'places'};
-  if (sel && map[sel]) { if (!board[map[sel]]) board[map[sel]] = []; board[map[sel]].push(cleanMd(text).trim()); saveBoard(); alert('已记入调查板'); }
+  if (sel && map[sel]) { if (!board[map[sel]]) board[map[sel]] = []; board[map[sel]].push(cleanMd(text).trim()); saveBoard(); alert('已记入调查板（只有你自己能看到）'); }
 }
 async function editMsg(idx) {
   const r = await fetch('/api/session'); const s = await r.json();
@@ -1976,13 +2059,14 @@ chatEl.addEventListener('pointercancel', () => { clearTimeout(lpTimer); lpStart 
 chatEl.addEventListener('pointermove', (e) => { if (lpStart && (Math.abs(e.clientX - lpStart.x) > 8 || Math.abs(e.clientY - lpStart.y) > 8)) { lpMoved = true; clearTimeout(lpTimer); } });
 chatEl.addEventListener('contextmenu', (e) => { const row = e.target.closest('.msg-row'); if (row) { e.preventDefault(); openMsgMenu(e.clientX, e.clientY, row); } });
 
-/* ===== 伙伴页面 ===== */
+/* ===== 伙伴 / 模组 / 存档 ===== */
 async function loadPartnerGlobal() { const r = await fetch('/api/partner'); partnerCfg = await r.json(); }
 async function loadPartner() { await loadPartnerGlobal(); document.getElementById('partnerEnabled').value = partnerCfg.enabled ? '1' : '0'; const sel = document.getElementById('partnerChar'); sel.innerHTML = ''; charsData.characters.forEach(c => { const opt = document.createElement('option'); opt.value = c.id; opt.textContent = ((c.info && c.info.name) || '（未命名）') + (c.id === charsData.current ? '（当前玩家卡）' : ''); sel.appendChild(opt); }); sel.value = partnerCfg.char_id || ''; document.getElementById('partnerPersona').value = partnerCfg.persona || ''; }
 document.getElementById('partnerSaveBtn').onclick = async () => { const p = { enabled: document.getElementById('partnerEnabled').value === '1', char_id: document.getElementById('partnerChar').value, persona: document.getElementById('partnerPersona').value }; await fetch('/api/partner', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(p)}); partnerCfg = p; alert('伙伴设置已保存'); };
-async function loadModule() { const r = await fetch('/api/module'); const m = await r.json(); document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）'; try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {} }
+async function loadModule() { const r = await fetch('/api/module'); const m = await r.json(); document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）'; try { const pr = await fetch('/api/progress'); const pd = await pr.json(); document.getElementById('moduleProgress').value = pd.text || ''; } catch(e) {} try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {} }
 document.getElementById('btnSaveModule').onclick = async () => { const text = document.getElementById('moduleText').value; await fetch('/api/module/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); alert('模组已保存到当前团'); };
 document.getElementById('btnPrepareModule').onclick = async () => { document.getElementById('moduleNotes').textContent = '正在生成带团手册...'; const r = await fetch('/api/module/prepare', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (data.ok) { document.getElementById('moduleNotes').textContent = data.notes; alert('已生成'); } else { document.getElementById('moduleNotes').textContent = '生成失败：' + (data.error || '未知错误'); } };
+document.getElementById('btnSaveProgress').onclick = async () => { await fetch('/api/progress', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text: document.getElementById('moduleProgress').value})}); alert('进度已保存，KP 每次回复都会看到'); };
 async function loadSaves() {
   const r = await fetch('/api/saves'); const data = await r.json();
   const el = document.getElementById('saveList'); el.innerHTML = '';
@@ -2054,6 +2138,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/session": self._json({"summary": session.get("summary", ""), "recent": session.get("recent", [])})
         elif self.path == "/api/saves": self._json(api_saves_list())
         elif self.path == "/api/module": self._json(load_module())
+        elif self.path == "/api/progress": self._json(get_progress())
+        elif self.path == "/api/memory": self._json(get_memory())
         elif self.path == "/api/partner": self._json(load_partner())
         elif self.path == "/api/board": self._json(load_board())
         elif self.path == "/api/export": self._json(api_export())
@@ -2081,6 +2167,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/saves/rename": self._json(api_save_rename(data.get("id", ""), data.get("name", "")))
         elif self.path == "/api/module/save": save_module_text(data.get("text", "")); self._json({"ok": True})
         elif self.path == "/api/module/prepare": self._json(prepare_module(load_config()))
+        elif self.path == "/api/progress": self._json(set_progress(data.get("text", "")))
+        elif self.path == "/api/memory": self._json(set_memory(data.get("kp"), data.get("pl")))
         elif self.path == "/api/board": save_board(data); self._json({"ok": True})
         elif self.path == "/api/kp_persona": self._json(set_kp_persona(data.get("persona", "")))
         elif self.path == "/api/restore": self._json(restore_backup(data))
@@ -2099,7 +2187,7 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第二十六版 v26）")
+    print("  CoC AI 跑团助手 已启动（第二十七版 v27）")
     print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
