@@ -2806,8 +2806,10 @@ document.getElementById('moduleFile').onchange = async (e) => {
       st.textContent = '正在解析 PDF…大文件可能要等 10~60 秒';
       const buf = await f.arrayBuffer();
       const b64 = bufToB64(buf);
-      const r = await fetch('/api/import_pdf', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name: f.name, data: b64})});
+      const r = await fetch('/api/module/import_pdf', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name: f.name, data: b64})});
+      if (!r.ok) { st.textContent = '服务器返回 ' + r.status + '，可能是文件太大或路径不对'; return; }
       const d = await r.json();
+
       if (!d.ok) { st.textContent = d.error || '解析失败'; return; }
       document.getElementById('moduleText').value = d.text || '';
       st.textContent = '已导入 ' + (d.name || f.name) + '，约 ' + (d.chars || 0) + ' 字（' + (d.engine || '') + '）。记得点「保存模组」。';
