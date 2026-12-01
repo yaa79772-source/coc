@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第二十三版(v23)：移动端UI + PWA可安装 + 完整备份/恢复
+# CoC AI 跑团助手 第二十四版(v24)：Ins风桌面侧栏+移动底部栏+按钮美化
 # 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
@@ -1024,6 +1024,8 @@ ICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
             '<rect width="512" height="512" rx="110" fill="#12100e"/>'
             '<text x="256" y="352" font-size="300" text-anchor="middle" fill="#b8860b" font-family="serif">🐙</text></svg>')
 
+INS_GRAD = "linear-gradient(45deg,#f09433,#e6683c,#dc2743,#cc2366,#bc1888)"
+
 # ================= 前端 =================
 HTML_PAGE = r'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1037,293 +1039,329 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v23</title>
+<title>CoC AI 跑团助手 v24</title>
 <style>
   :root { --bg:#12100e; --panel:#1c1916; --line:#2e2a25; --text:#e8e0d5; --dim:#9a9086; --accent:#b8860b;
     --font-size:15px; --font-family:"Microsoft YaHei",system-ui,sans-serif; --line-height:1.7;
     --user-bubble:#3a2f1e; --kp-bubble:#1c1916; --partner-bubble:#1e2a2a;
     --user-text:#e8e0d5; --kp-text:#e8e0d5; --partner-text:#e8e0d5;
-    --bubble-radius:18px; --msg-width:85%; --msg-gap:12px; }
+    --bubble-radius:18px; --msg-width:85%; --msg-gap:12px; --ins:linear-gradient(45deg,#f09433,#e6683c,#dc2743,#cc2366,#bc1888); }
   * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
-  body { background:var(--bg); color:var(--text); font-family:var(--font-family); height:100vh; display:flex; flex-direction:column; }
-  header { background:var(--panel); border-bottom:1px solid var(--line); padding:10px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  body { background:var(--bg); color:var(--text); font-family:var(--font-family); height:100vh; overflow:hidden; }
+  #app { display:flex; height:100vh; }
+  /* 桌面侧栏 */
+  #sidebar { width:224px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:18px 12px; flex-shrink:0; }
+  .side-logo { display:flex; align-items:center; gap:8px; font-size:18px; margin-bottom:22px; padding-left:8px; }
+  .side-logo span { font-weight:800; background:var(--ins); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .side-nav { flex:1; overflow-y:auto; }
+  .side-nav button { display:flex; align-items:center; gap:11px; width:100%; text-align:left; background:transparent; color:var(--text); border:none; padding:12px 14px; border-radius:14px; cursor:pointer; font-size:15px; margin-bottom:4px; transition:background .15s; }
+  .side-nav button:hover { background:var(--bg); }
+  .side-nav button.active { background:var(--bg); color:var(--accent); font-weight:700; }
+  .side-bottom { border-top:1px solid var(--line); padding-top:10px; }
+  .side-bottom button { width:100%; background:var(--bg); color:#e74c3c; border:1px solid var(--line); padding:10px; border-radius:14px; cursor:pointer; }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  header { background:var(--panel); border-bottom:1px solid var(--line); padding:11px 16px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .brand { display:flex; align-items:center; gap:10px; min-width:0; }
   .brand h1 { font-size:16px; color:var(--accent); white-space:nowrap; }
-  .brand .team { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:40vw; }
-  .hdbtns button { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:7px 12px; border-radius:10px; cursor:pointer; font-size:15px; }
-  #drawerMask { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:150; }
-  #drawer { position:fixed; top:0; left:0; bottom:0; width:230px; background:var(--panel); border-right:1px solid var(--line); z-index:160; transform:translateX(-100%); transition:transform .22s; padding:18px 12px; overflow-y:auto; }
-  #drawer.open { transform:translateX(0); }
-  #drawer h3 { font-size:13px; color:var(--dim); margin:4px 4px 14px; }
-  #drawer button { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:var(--bg); color:var(--text); border:1px solid var(--line); padding:12px 14px; border-radius:12px; cursor:pointer; font-size:15px; margin-bottom:9px; }
-  #drawer button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .brand .team { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:45vw; }
+  .hdbtns button { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:8px 14px; border-radius:12px; cursor:pointer; font-size:15px; }
   #setup { background:var(--panel); border-bottom:1px solid var(--line); padding:14px; display:none; }
   #setup label { display:block; font-size:13px; color:var(--dim); margin:8px 0 4px; }
-  #setup input { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; font-size:14px; }
-  #setup button.save { margin-top:12px; background:var(--accent); color:#fff; border:none; padding:10px 18px; border-radius:10px; cursor:pointer; }
+  #setup input { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:12px; font-size:14px; }
+  #setup button.save { margin-top:12px; background:var(--accent); color:#fff; border:none; padding:10px 18px; border-radius:12px; cursor:pointer; }
   #setup .tip { margin-top:10px; font-size:12px; color:var(--dim); line-height:1.7; }
   #chatView { flex:1; display:flex; flex-direction:column; min-height:0; }
-  #chat { flex:1; overflow-y:auto; padding:16px 14px; display:flex; flex-direction:column; gap:var(--msg-gap); }
+  #chat { flex:1; overflow-y:auto; padding:18px 16px; display:flex; flex-direction:column; gap:var(--msg-gap); }
+  #chat::-webkit-scrollbar, .side-nav::-webkit-scrollbar, .char-main::-webkit-scrollbar { width:6px; }
+  #chat::-webkit-scrollbar-thumb { background:var(--line); border-radius:3px; }
   .msg-row { display:flex; align-items:flex-end; gap:4px; }
   .msg-row.user { flex-direction:row-reverse; align-self:flex-end; max-width:var(--msg-width); }
   .msg-row.kp, .msg-row.partner { align-self:flex-start; max-width:var(--msg-width); }
-  .msg { padding:11px 15px; border-radius:var(--bubble-radius); line-height:var(--line-height); font-size:var(--font-size); white-space:pre-wrap; word-break:break-word; }
+  .msg { padding:11px 15px; border-radius:var(--bubble-radius); line-height:var(--line-height); font-size:var(--font-size); white-space:pre-wrap; word-break:break-word; box-shadow:0 1px 3px rgba(0,0,0,0.12); }
   .msg.user { background:var(--user-bubble); color:var(--user-text); border-bottom-right-radius:6px; }
   .msg.kp { background:var(--kp-bubble); color:var(--kp-text); border:1px solid var(--line); border-bottom-left-radius:6px; }
   .msg.partner { background:var(--partner-bubble); color:var(--partner-text); border:1px solid #2a6a6a; border-bottom-right-radius:6px; }
-  .msg.sys { align-self:center; color:var(--dim); font-size:13px; }
-  .msg.typing { align-self:flex-start; color:var(--dim); font-style:italic; background:transparent; }
+  .msg.sys { align-self:center; color:var(--dim); font-size:13px; box-shadow:none; }
+  .msg.typing { align-self:flex-start; color:var(--dim); font-style:italic; background:transparent; box-shadow:none; }
   .pin-btn { background:transparent; border:none; color:var(--dim); cursor:pointer; font-size:14px; opacity:0.4; padding:2px; flex-shrink:0; }
   .pin-btn:hover { opacity:1; }
-  footer { background:var(--panel); border-top:1px solid var(--line); padding:10px; }
-  #inputRow { display:flex; gap:8px; }
-  #input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:12px; border-radius:14px; font-size:16px; resize:none; height:52px; }
-  #send { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:0 18px; border-radius:14px; font-size:15px; cursor:pointer; }
-  .action-row { display:flex; gap:8px; margin-top:8px; }
-  .action-row #btnKpReply { flex:1; background:var(--accent); color:#fff; border:none; padding:13px; border-radius:14px; font-size:16px; font-weight:bold; cursor:pointer; }
-  .action-row .icon-btn { width:54px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:14px; font-size:20px; cursor:pointer; }
-  #help { font-size:12px; color:var(--dim); margin-top:6px; text-align:center; }
-  #charView, #partnerView, #moduleView, #saveView, #appearanceView, #boardView, #kppersonaView { flex:1; display:none; overflow-y:auto; padding:16px; }
-  .char-wrap { display:flex; height:100%; }
+  footer { background:var(--panel); border-top:1px solid var(--line); padding:12px; }
+  #inputRow { display:flex; gap:10px; align-items:flex-end; }
+  #input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:13px 18px; border-radius:26px; font-size:16px; resize:none; height:52px; font-family:var(--font-family); }
+  #send { background:var(--accent); color:#fff; border:none; padding:0 22px; height:52px; border-radius:26px; font-size:15px; cursor:pointer; font-weight:600; transition:filter .15s; flex-shrink:0; }
+  #send:hover { filter:brightness(1.12); }
+  .action-row { display:flex; gap:9px; margin-top:10px; align-items:center; }
+  #btnKpReply { flex:1; background:var(--ins); color:#fff; border:none; padding:14px; border-radius:26px; font-size:16px; font-weight:700; cursor:pointer; box-shadow:0 3px 12px rgba(220,39,67,0.32); transition:filter .15s, transform .1s; }
+  #btnKpReply:hover { filter:brightness(1.06); }
+  #btnKpReply:active { transform:scale(0.98); }
+  .icon-btn { width:50px; height:50px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:50%; font-size:20px; cursor:pointer; flex-shrink:0; transition:background .15s, transform .1s; }
+  .icon-btn:hover { background:var(--panel); }
+  .icon-btn:active { transform:scale(0.94); }
+  #help { font-size:12px; color:var(--dim); margin-top:8px; text-align:center; }
+  #charView, #partnerView, #moduleView, #saveView, #appearanceView, #boardView, #kppersonaView { flex:1; display:none; overflow-y:auto; padding:18px; }
+  .char-wrap { display:flex; height:100%; gap:0; }
   .char-side { width:200px; background:var(--panel); border-right:1px solid var(--line); padding:12px; overflow-y:auto; flex-shrink:0; }
   .char-side h3 { font-size:13px; color:var(--dim); margin-bottom:8px; }
-  .char-item { padding:9px 11px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; cursor:pointer; font-size:14px; }
+  .char-item { padding:9px 11px; border:1px solid var(--line); border-radius:12px; margin-bottom:6px; cursor:pointer; font-size:14px; }
   .char-item.current { border-color:var(--accent); color:var(--accent); }
-  .char-side button { width:100%; background:var(--bg); color:var(--text); border:1px dashed var(--line); padding:8px; border-radius:10px; cursor:pointer; margin-top:4px; }
+  .char-side button { width:100%; background:var(--bg); color:var(--text); border:1px dashed var(--line); padding:8px; border-radius:12px; cursor:pointer; margin-top:4px; }
   .char-main { flex:1; overflow-y:auto; padding:16px; }
   .char-panel { display:none; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:14px; box-shadow:0 2px 10px rgba(0,0,0,0.12); }
   .card h2 { font-size:15px; color:var(--accent); margin-bottom:10px; border-bottom:1px solid var(--line); padding-bottom:6px; }
   .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
   .field label { display:block; font-size:12px; color:var(--dim); margin-bottom:3px; }
-  .field input, .field select, .field textarea { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:9px; font-size:14px; }
+  .field input, .field select, .field textarea { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:10px; font-size:14px; }
   .field textarea { min-height:56px; resize:vertical; }
   .derived { display:flex; gap:8px; flex-wrap:wrap; }
-  .derived .dv { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:8px 12px; font-size:13px; }
+  .derived .dv { background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:8px 12px; font-size:13px; }
   .derived .dv b { color:var(--accent); }
   .stepper { display:flex; align-items:center; gap:4px; }
   .stepper input { flex:1; text-align:center; }
-  .step { width:28px; height:28px; background:var(--bg); border:1px solid var(--line); color:var(--accent); border-radius:8px; cursor:pointer; font-size:15px; line-height:1; flex-shrink:0; }
+  .step { width:28px; height:28px; background:var(--bg); border:1px solid var(--line); color:var(--accent); border-radius:9px; cursor:pointer; font-size:15px; line-height:1; flex-shrink:0; }
   .skillgrid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-  .skillrow { display:flex; align-items:center; gap:3px; font-size:13px; border:1px solid var(--line); border-radius:8px; padding:3px 5px; }
+  .skillrow { display:flex; align-items:center; gap:3px; font-size:13px; border:1px solid var(--line); border-radius:9px; padding:3px 5px; }
   .skillrow.occ { border-color:var(--accent); }
   .skillrow .sn { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .skillrow .st { color:var(--accent); }
   .skillrow input { width:38px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:2px; border-radius:6px; text-align:center; }
   .wrow { display:flex; gap:6px; margin-bottom:6px; }
-  .wrow input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:7px; border-radius:8px; font-size:13px; }
-  .wrow button { background:#5a2a2a; color:#fff; border:none; border-radius:8px; padding:0 10px; cursor:pointer; }
+  .wrow input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:7px; border-radius:9px; font-size:13px; }
+  .wrow button { background:#5a2a2a; color:#fff; border:none; border-radius:9px; padding:0 10px; cursor:pointer; }
   .savebar { position:sticky; bottom:0; background:var(--panel); border-top:1px solid var(--line); padding:10px; display:flex; gap:10px; }
-  .savebar button { padding:10px 20px; border-radius:10px; cursor:pointer; font-size:15px; }
-  .btnSaveChar { background:var(--accent); color:#fff; border:none; }
+  .savebar button { padding:10px 20px; border-radius:12px; cursor:pointer; font-size:15px; }
+  .btnSaveChar { background:var(--ins); color:#fff; border:none; }
   .btnDelChar { background:#5a2a2a; color:#fff; border:none; }
   .btnSetCur { background:var(--bg); color:var(--text); border:1px solid var(--line); }
-  .save-panel, .module-panel { max-width:680px; margin:0 auto; }
+  .save-panel, .module-panel { max-width:700px; margin:0 auto; }
   .save-panel h2, .module-panel h2 { font-size:15px; color:var(--accent); margin-bottom:12px; }
   .save-actions { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
-  .save-actions input { flex:1; min-width:140px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; }
-  .save-actions .btn, .save-actions button, .save-actions label.btn { background:var(--accent); color:#fff; border:none; padding:10px 16px; border-radius:10px; cursor:pointer; white-space:nowrap; font-size:14px; display:inline-flex; align-items:center; }
+  .save-actions input { flex:1; min-width:140px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:12px; }
+  .save-actions button, .save-actions label.btn { background:var(--accent); color:#fff; border:none; padding:10px 16px; border-radius:12px; cursor:pointer; white-space:nowrap; font-size:14px; display:inline-flex; align-items:center; }
   .save-actions button.sec, .save-actions label.sec { background:var(--bg); color:var(--text); border:1px solid var(--line); }
-  .save-item { display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:8px; flex-wrap:wrap; }
+  .save-item { display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px; margin-bottom:8px; flex-wrap:wrap; box-shadow:0 2px 8px rgba(0,0,0,0.1); }
   .save-item.cur { border-color:var(--accent); }
   .save-item .info { flex:1; min-width:180px; }
   .save-item .info b { color:var(--accent); }
   .save-item .info span { color:var(--dim); font-size:12px; margin-left:8px; }
   .save-item .mod { display:block; color:var(--dim); font-size:12px; margin-top:4px; }
-  .save-item button { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:6px 10px; border-radius:8px; cursor:pointer; font-size:13px; }
+  .save-item button { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:6px 10px; border-radius:10px; cursor:pointer; font-size:13px; }
   .save-item button.del { background:#5a2a2a; border-color:#5a2a2a; color:#fff; }
   .save-item button:disabled { opacity:.5; cursor:default; }
-  .module-step { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
+  .module-step { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:14px; margin-bottom:14px; box-shadow:0 2px 10px rgba(0,0,0,0.12); }
   .module-step label { display:block; font-size:13px; color:var(--dim); margin:6px 0 4px; }
-  .module-step textarea { width:100%; height:130px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; font-size:14px; resize:vertical; }
-  .module-step select { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:10px; font-size:14px; }
-  .module-step button { margin-top:10px; background:var(--accent); color:#fff; border:none; padding:9px 16px; border-radius:10px; cursor:pointer; }
+  .module-step textarea { width:100%; height:130px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:12px; font-size:14px; resize:vertical; }
+  .module-step select { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:12px; font-size:14px; }
+  .module-step button { margin-top:10px; background:var(--accent); color:#fff; border:none; padding:9px 16px; border-radius:12px; cursor:pointer; }
   .module-step input[type=color] { width:52px; height:34px; padding:0; border:1px solid var(--line); background:var(--bg); border-radius:8px; cursor:pointer; }
   .module-step input[type=range] { width:100%; }
-  .module-step input[type=text] { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:10px; font-size:14px; }
+  .module-step input[type=text] { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:12px; font-size:14px; }
   .row2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .themes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
-  .theme-btn { padding:10px; border-radius:12px; cursor:pointer; border:2px solid transparent; font-size:13px; }
-  #moduleNotes { margin-top:10px; white-space:pre-wrap; font-size:14px; line-height:1.7; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:12px; min-height:60px; }
-  #partnerSaveBtn, #btnSaveKpPersona { background:var(--accent); color:#fff; border:none; padding:10px 20px; border-radius:10px; cursor:pointer; font-size:15px; }
-  .btn-secondary { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:10px 20px; border-radius:10px; cursor:pointer; font-size:15px; margin-top:10px; }
-  .board-item { display:flex; align-items:center; gap:6px; padding:7px 9px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; background:var(--bg); font-size:14px; }
+  .theme-btn { padding:10px; border-radius:14px; cursor:pointer; border:2px solid transparent; font-size:13px; }
+  #moduleNotes { margin-top:10px; white-space:pre-wrap; font-size:14px; line-height:1.7; background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:12px; min-height:60px; }
+  #partnerSaveBtn, #btnSaveKpPersona { background:var(--accent); color:#fff; border:none; padding:10px 20px; border-radius:12px; cursor:pointer; font-size:15px; }
+  .btn-secondary { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:10px 20px; border-radius:12px; cursor:pointer; font-size:15px; margin-top:10px; }
+  .board-item { display:flex; align-items:center; gap:6px; padding:7px 9px; border:1px solid var(--line); border-radius:12px; margin-bottom:6px; background:var(--bg); font-size:14px; }
   .board-item span { flex:1; word-break:break-word; }
-  .board-item button { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:2px 8px; cursor:pointer; }
+  .board-item button { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:2px 8px; cursor:pointer; }
   .board-item button.del { background:#5a2a2a; color:#fff; border-color:#5a2a2a; }
   .board-add { display:flex; gap:6px; }
-  .board-add input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:9px; font-size:14px; }
-  .board-add button { background:var(--accent); color:#fff; border:none; border-radius:9px; padding:0 14px; cursor:pointer; }
+  .board-add input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:10px; font-size:14px; }
+  .board-add button { background:var(--accent); color:#fff; border:none; border-radius:10px; padding:0 14px; cursor:pointer; }
   #combatModal { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:200; overflow-y:auto; padding:20px; }
-  .combat-box { max-width:520px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; }
+  .combat-box { max-width:520px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:16px; }
   .combat-box h2 { color:var(--accent); font-size:16px; margin-bottom:10px; }
   .combat-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:14px; color:var(--dim); }
-  .cpart { display:flex; align-items:center; gap:6px; padding:8px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; font-size:14px; }
+  .cpart { display:flex; align-items:center; gap:6px; padding:8px; border:1px solid var(--line); border-radius:12px; margin-bottom:6px; font-size:14px; }
   .cpart.cur { border-color:var(--accent); background:#2a2416; }
   .cpart .cname { flex:1; }
   .cpart .chp { color:#e74c3c; font-size:13px; }
-  .cpart button { background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:7px; padding:2px 7px; cursor:pointer; font-size:12px; }
+  .cpart button { background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:2px 7px; cursor:pointer; font-size:12px; }
   .combat-ctrl { display:flex; gap:6px; margin:10px 0; flex-wrap:wrap; }
-  .combat-ctrl button { flex:1; min-width:80px; padding:9px; border-radius:10px; cursor:pointer; border:none; font-size:14px; }
+  .combat-ctrl button { flex:1; min-width:80px; padding:9px; border-radius:12px; cursor:pointer; border:none; font-size:14px; }
   .combat-add { display:grid; grid-template-columns:1.5fr 0.7fr 0.7fr; gap:6px; margin-top:10px; }
-  .combat-add input { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:9px; font-size:13px; }
-  /* 底部导航（移动端 IG 风） */
+  .combat-add input { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:10px; font-size:13px; }
+  /* 抽屉 + 底部导航 */
+  #drawerMask { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:150; }
+  #drawer { position:fixed; top:0; left:0; bottom:0; width:240px; background:var(--panel); border-right:1px solid var(--line); z-index:160; transform:translateX(-100%); transition:transform .22s; padding:18px 12px; overflow-y:auto; }
+  #drawer.open { transform:translateX(0); }
+  #drawer h3 { font-size:13px; color:var(--dim); margin:4px 4px 14px; }
+  #drawer button { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:var(--bg); color:var(--text); border:1px solid var(--line); padding:12px 14px; border-radius:14px; cursor:pointer; font-size:15px; margin-bottom:9px; }
+  #drawer button.active { background:var(--ins); color:#fff; border-color:transparent; }
   .bottom-nav { display:none; }
   @media (max-width:760px) {
+    #sidebar { display:none; }
+    #main { padding-bottom:62px; }
     .char-wrap { flex-direction:column; }
-    .char-side { width:100%; border-right:none; border-bottom:1px solid var(--line); max-height:140px; }
+    .char-side { width:100%; border-right:none; border-bottom:1px solid var(--line); max-height:150px; }
     .skillgrid { grid-template-columns:repeat(2,1fr); }
-    body { padding-bottom:60px; }
-    .bottom-nav { display:flex; position:fixed; left:0; right:0; bottom:0; height:60px; background:var(--panel); border-top:1px solid var(--line); z-index:130; padding-bottom:env(safe-area-inset-bottom); }
-    .bottom-nav button { flex:1; background:none; border:none; color:var(--dim); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; font-size:11px; cursor:pointer; }
-    .bottom-nav button .ico { font-size:20px; }
+    .grid { grid-template-columns:repeat(2,1fr); }
+    .bottom-nav { display:flex; position:fixed; left:0; right:0; bottom:0; height:62px; background:var(--panel); border-top:1px solid var(--line); z-index:130; padding-bottom:env(safe-area-inset-bottom); }
+    .bottom-nav button { flex:1; background:none; border:none; color:var(--dim); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; font-size:11px; cursor:pointer; transition:color .15s; }
+    .bottom-nav button .ico { font-size:21px; }
     .bottom-nav button.active { color:var(--accent); }
     #chat { padding-bottom:16px; }
   }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <button id="btnMenu" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:10px;cursor:pointer;font-size:16px;display:none" class="only-desktop">☰</button>
-    <h1>🐙 CoC 跑团助手</h1>
-    <span class="team" id="curTeam"></span>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-logo">🐙 <span>CoC 跑团</span></div>
+    <nav class="side-nav">
+      <button data-nav="Chat" class="active">💬 跑团</button>
+      <button data-nav="Char">📋 角色卡</button>
+      <button data-nav="Board">🗂️ 调查板</button>
+      <button data-nav="Module">📖 模组</button>
+      <button data-nav="KpPersona">🎬 KP人设</button>
+      <button data-nav="Partner">🎭 伙伴</button>
+      <button data-nav="Save">💾 存档/团</button>
+      <button data-nav="Appearance">🎨 外观</button>
+    </nav>
+    <div class="side-bottom"><button id="btnResetSide">🔄 新开团</button></div>
+  </aside>
+
+  <div id="main">
+    <header>
+      <div class="brand"><h1>🐙 CoC 跑团助手</h1><span class="team" id="curTeam"></span></div>
+      <div class="hdbtns"><button id="btnSetup">⚙ 设置</button></div>
+    </header>
+
+    <div id="setup">
+      <label>接口地址 base_url</label>
+      <input id="cfgUrl" placeholder="例如 https://api.deepseek.com 或渠道给的地址">
+      <label>密钥 API key</label>
+      <input id="cfgKey" type="password" placeholder="粘贴你的 key">
+      <label>模型名 model</label>
+      <input id="cfgModel" placeholder="例如 deepseek-chat 或 gemini-2.5-pro">
+      <button class="save" id="btnSaveCfg">保存</button>
+      <div class="tip">接口地址填渠道后台给你的地址，结尾有没有 /v1 都行。<br>DeepSeek 官方：地址 https://api.deepseek.com ，模型名 deepseek-chat<br>KP人设请到左侧菜单「🎬 KP人设」设置。</div>
+    </div>
+
+    <div id="chatView">
+      <div id="chat"></div>
+      <footer>
+        <div id="inputRow">
+          <textarea id="input" placeholder="输入你的行动或指令（.ra / .sc / .hp / .san / .luck / .en / .ti 等）"></textarea>
+          <button id="send">发送</button>
+        </div>
+        <div class="action-row">
+          <button id="btnKpReply">▶ 让KP回复</button>
+          <button id="btnPartner" class="icon-btn" title="让伙伴发言">🎭</button>
+          <button id="btnCombat" class="icon-btn" title="战斗轮次">⚔️</button>
+          <button id="btnKpReroll" class="icon-btn" title="重新roll上一条KP">🔄</button>
+        </div>
+        <div id="help">指令：.ra 侦查　.sc0/1d3　.hp -3　.san -2　.luck -5　.en 侦查　.ti　｜ 消息旁📌记入调查板</div>
+      </footer>
+    </div>
+
+    <div id="charView">
+      <div class="char-wrap">
+        <div class="char-side"><h3>角色卡列表</h3><div id="charList"></div><button id="btnNewChar">＋ 新建角色卡</button></div>
+        <div class="char-main" id="charMain"></div>
+      </div>
+    </div>
+
+    <div id="boardView">
+      <div class="module-panel">
+        <h2>调查板（你的世界记忆，会喂给KP）</h2>
+        <div class="module-step"><label>🔍 已知线索</label><div class="board-list" data-type="clues"></div><div class="board-add"><input data-add="clues" placeholder="添加线索..."><button data-addbtn="clues">＋</button></div></div>
+        <div class="module-step"><label>👤 认识的NPC</label><div class="board-list" data-type="npcs"></div><div class="board-add"><input data-add="npcs" placeholder="添加NPC..."><button data-addbtn="npcs">＋</button></div></div>
+        <div class="module-step"><label>🎯 当前目标</label><div class="board-list" data-type="goals"></div><div class="board-add"><input data-add="goals" placeholder="添加目标..."><button data-addbtn="goals">＋</button></div></div>
+        <div class="module-step"><label>📍 已知地点</label><div class="board-list" data-type="places"></div><div class="board-add"><input data-add="places" placeholder="添加地点..."><button data-addbtn="places">＋</button></div></div>
+      </div>
+    </div>
+
+    <div id="moduleView">
+      <div class="module-panel">
+        <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:13px"></span></h2>
+        <div class="module-step"><label>① 把模组全文粘贴到这里（当前存档专属）</label><textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea><button id="btnSaveModule">保存模组</button></div>
+        <div class="module-step"><label>② 让AI通读模组，生成KP带团手册</label><button id="btnPrepareModule">生成带团手册</button><div id="moduleNotes">（还没有带团手册）</div></div>
+      </div>
+    </div>
+
+    <div id="kppersonaView">
+      <div class="module-panel">
+        <h2>🎬 KP 人设 / 叙事风格（全局，所有团共用）</h2>
+        <div class="module-step"><label>设定 KP 的性格、说话风格、带团习惯，会注入给 KP。</label><textarea id="kpPersonaText" style="height:180px" placeholder="例如：你是一位阴郁、话少的老派KP，偏爱寒冷潮湿的环境描写，用缓慢的节奏营造不安..."></textarea><button id="btnSaveKpPersona">保存 KP 人设</button></div>
+      </div>
+    </div>
+
+    <div id="partnerView">
+      <div class="module-panel">
+        <h2>AI伙伴</h2>
+        <div class="module-step"><label>是否启用AI伙伴</label><select id="partnerEnabled"><option value="0">关闭</option><option value="1">开启</option></select><label>伙伴使用哪张角色卡</label><select id="partnerChar"></select><label>伙伴人设（可选）</label><textarea id="partnerPersona" placeholder="例如：谨慎胆小的图书馆管理员..."></textarea></div>
+        <button id="partnerSaveBtn">保存伙伴设置</button>
+      </div>
+    </div>
+
+    <div id="saveView">
+      <div class="save-panel">
+        <h2>存档 / 团（每个存档独立记忆+模组）</h2>
+        <div class="save-actions">
+          <input id="saveName" placeholder="新存档名称（如：无尽食欲）">
+          <button id="btnSaveNew">＋ 新建存档</button>
+          <button id="btnExport" class="sec">⬇ 导出记录</button>
+          <button id="btnBackup" class="sec">💾 导出全部备份</button>
+          <label class="sec">📥 导入备份<input id="btnRestore" type="file" accept=".json,application/json" style="display:none"></label>
+        </div>
+        <div id="saveList"></div>
+        <p style="color:var(--dim);font-size:12px;margin-top:12px">💾「导出全部备份」把所有团/角色卡/模组/调查板打包成一个文件；「导入备份」可恢复。角色卡/伙伴/KP人设/外观全局共用。</p>
+      </div>
+    </div>
+
+    <div id="appearanceView">
+      <div class="module-panel">
+        <h2>外观设置（自动保存到本机）</h2>
+        <div class="module-step"><label>一键主题</label><div class="themes" id="themeBtns"></div></div>
+        <div class="module-step">
+          <label>字体大小：<span id="fsVal">15</span> px</label><input type="range" id="fontSize" min="12" max="24" step="1">
+          <label>字体</label><select id="fontFamily"></select>
+          <label>行高：<span id="lhVal">1.7</span></label><input type="range" id="lineHeight" min="1.2" max="2.4" step="0.1">
+          <div class="row2"><div><label>正文字体颜色</label><input type="color" id="textColor"></div><div><label>强调色</label><input type="color" id="accent"></div></div>
+        </div>
+        <div class="module-step">
+          <label>背景颜色</label><input type="color" id="bgColor">
+          <label>背景图片URL（可选）</label><input type="text" id="bgImage" placeholder="https://...">
+          <label>背景暗化：<span id="dimVal">0</span>%</label><input type="range" id="bgDim" min="0" max="80" step="5">
+        </div>
+        <div class="module-step">
+          <label>气泡颜色 / 文字颜色</label>
+          <div class="row2"><div><label>我的气泡</label><input type="color" id="userBubble"></div><div><label>我的文字</label><input type="color" id="userText"></div></div>
+          <div class="row2"><div><label>KP气泡</label><input type="color" id="kpBubble"></div><div><label>KP文字</label><input type="color" id="kpText"></div></div>
+          <div class="row2"><div><label>伙伴气泡</label><input type="color" id="partnerBubble"></div><div><label>伙伴文字</label><input type="color" id="partnerText"></div></div>
+        </div>
+        <div class="module-step">
+          <label>气泡圆角：<span id="brVal">18</span> px</label><input type="range" id="bubbleRadius" min="0" max="24" step="1">
+          <label>气泡透明度：<span id="boVal">100</span>%</label><input type="range" id="bubbleOpacity" min="40" max="100" step="5">
+          <label>气泡最大宽度：<span id="mwVal">85</span>%</label><input type="range" id="msgWidth" min="50" max="95" step="5">
+          <label>消息间距：<span id="mgVal">12</span> px</label><input type="range" id="msgGap" min="4" max="28" step="2">
+        </div>
+        <div class="module-step"><label>打字机效果（KP逐字显示）</label><select id="typewriter"><option value="1">开启</option><option value="0">关闭</option></select></div>
+        <button id="btnResetAppearance" class="btn-secondary">恢复默认外观</button>
+      </div>
+    </div>
+
+    <nav class="bottom-nav" id="bottomNav">
+      <button data-nav="Chat" class="active"><span class="ico">💬</span><span>跑团</span></button>
+      <button data-nav="Char"><span class="ico">📋</span><span>角色卡</span></button>
+      <button data-nav="Board"><span class="ico">🗂️</span><span>调查板</span></button>
+      <button data-nav="Module"><span class="ico">📖</span><span>模组</span></button>
+      <button data-nav="More"><span class="ico">☰</span><span>更多</span></button>
+    </nav>
   </div>
-  <div class="hdbtns"><button id="btnSetup">⚙ 设置</button></div>
-</header>
+</div>
 
 <div id="drawerMask"></div>
 <div id="drawer">
-  <h3>功能菜单</h3>
-  <button data-nav="Chat">💬 跑团</button>
-  <button data-nav="Char">📋 角色卡</button>
-  <button data-nav="Board">🗂️ 调查板</button>
-  <button data-nav="Module">📖 模组</button>
+  <h3>更多功能</h3>
   <button data-nav="KpPersona">🎬 KP人设</button>
   <button data-nav="Partner">🎭 伙伴</button>
   <button data-nav="Save">💾 存档/团</button>
   <button data-nav="Appearance">🎨 外观</button>
-  <button id="btnReset" style="margin-top:16px;color:#e74c3c;border-color:#5a2a2a">🔄 新开团（清空当前团）</button>
-</div>
-
-<div id="setup">
-  <label>接口地址 base_url</label>
-  <input id="cfgUrl" placeholder="例如 https://api.deepseek.com 或渠道给的地址">
-  <label>密钥 API key</label>
-  <input id="cfgKey" type="password" placeholder="粘贴你的 key">
-  <label>模型名 model</label>
-  <input id="cfgModel" placeholder="例如 deepseek-chat 或 gemini-2.5-pro">
-  <button class="save" id="btnSaveCfg">保存</button>
-  <div class="tip">接口地址填渠道后台给你的地址，结尾有没有 /v1 都行。<br>DeepSeek 官方：地址 https://api.deepseek.com ，模型名 deepseek-chat<br>KP人设请到菜单 →「🎬 KP人设」设置。</div>
-</div>
-
-<div id="chatView">
-  <div id="chat"></div>
-  <footer>
-    <div id="inputRow">
-      <textarea id="input" placeholder="输入你的行动或指令（.ra / .sc / .hp / .san / .luck / .en / .ti 等）"></textarea>
-      <button id="send">发送</button>
-    </div>
-    <div class="action-row">
-      <button id="btnKpReply">▶ 让KP回复</button>
-      <button id="btnPartner" class="icon-btn" title="让伙伴发言">🎭</button>
-      <button id="btnCombat" class="icon-btn" title="战斗轮次">⚔️</button>
-      <button id="btnKpReroll" class="icon-btn" title="重新roll上一条KP">🔄</button>
-    </div>
-    <div id="help">指令：.ra 侦查　.sc0/1d3　.hp -3　.san -2　.luck -5　.en 侦查　.ti　｜ 消息旁📌记入调查板</div>
-  </footer>
-</div>
-
-<div id="charView">
-  <div class="char-wrap">
-    <div class="char-side">
-      <h3>角色卡列表</h3>
-      <div id="charList"></div>
-      <button id="btnNewChar">＋ 新建角色卡</button>
-    </div>
-    <div class="char-main" id="charMain"></div>
-  </div>
-</div>
-
-<div id="boardView">
-  <div class="module-panel">
-    <h2>调查板（你的世界记忆，会喂给KP）</h2>
-    <div class="module-step"><label>🔍 已知线索</label><div class="board-list" data-type="clues"></div><div class="board-add"><input data-add="clues" placeholder="添加线索..."><button data-addbtn="clues">＋</button></div></div>
-    <div class="module-step"><label>👤 认识的NPC</label><div class="board-list" data-type="npcs"></div><div class="board-add"><input data-add="npcs" placeholder="添加NPC..."><button data-addbtn="npcs">＋</button></div></div>
-    <div class="module-step"><label>🎯 当前目标</label><div class="board-list" data-type="goals"></div><div class="board-add"><input data-add="goals" placeholder="添加目标..."><button data-addbtn="goals">＋</button></div></div>
-    <div class="module-step"><label>📍 已知地点</label><div class="board-list" data-type="places"></div><div class="board-add"><input data-add="places" placeholder="添加地点..."><button data-addbtn="places">＋</button></div></div>
-  </div>
-</div>
-
-<div id="moduleView">
-  <div class="module-panel">
-    <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:13px"></span></h2>
-    <div class="module-step"><label>① 把模组全文粘贴到这里（当前存档专属）</label><textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea><button id="btnSaveModule">保存模组</button></div>
-    <div class="module-step"><label>② 让AI通读模组，生成KP带团手册</label><button id="btnPrepareModule">生成带团手册</button><div id="moduleNotes">（还没有带团手册）</div></div>
-  </div>
-</div>
-
-<div id="kppersonaView">
-  <div class="module-panel">
-    <h2>🎬 KP 人设 / 叙事风格（全局，所有团共用）</h2>
-    <div class="module-step"><label>设定 KP 的性格、说话风格、带团习惯，会注入给 KP。</label><textarea id="kpPersonaText" style="height:180px" placeholder="例如：你是一位阴郁、话少的老派KP，偏爱寒冷潮湿的环境描写，用缓慢的节奏营造不安..."></textarea><button id="btnSaveKpPersona">保存 KP 人设</button></div>
-  </div>
-</div>
-
-<div id="partnerView">
-  <div class="module-panel">
-    <h2>AI伙伴</h2>
-    <div class="module-step"><label>是否启用AI伙伴</label><select id="partnerEnabled"><option value="0">关闭</option><option value="1">开启</option></select><label>伙伴使用哪张角色卡</label><select id="partnerChar"></select><label>伙伴人设（可选）</label><textarea id="partnerPersona" placeholder="例如：谨慎胆小的图书馆管理员..."></textarea></div>
-    <button id="partnerSaveBtn">保存伙伴设置</button>
-  </div>
-</div>
-
-<div id="saveView">
-  <div class="save-panel">
-    <h2>存档 / 团（每个存档独立记忆+模组）</h2>
-    <div class="save-actions">
-      <input id="saveName" placeholder="新存档名称（如：无尽食欲）">
-      <button id="btnSaveNew">＋ 新建存档</button>
-      <button id="btnExport" class="sec">⬇ 导出记录</button>
-      <button id="btnBackup" class="sec">💾 导出全部备份</button>
-      <label class="sec">📥 导入备份<input id="btnRestore" type="file" accept=".json,application/json" style="display:none"></label>
-    </div>
-    <div id="saveList"></div>
-    <p style="color:var(--dim);font-size:12px;margin-top:12px">💾「导出全部备份」会把所有团/角色卡/模组/调查板打包成一个文件，建议定期下载保存；「导入备份」可恢复。角色卡/伙伴/KP人设/外观全局共用。</p>
-  </div>
-</div>
-
-<div id="appearanceView">
-  <div class="module-panel">
-    <h2>外观设置（自动保存到本机）</h2>
-    <div class="module-step"><label>一键主题</label><div class="themes" id="themeBtns"></div></div>
-    <div class="module-step">
-      <label>字体大小：<span id="fsVal">15</span> px</label><input type="range" id="fontSize" min="12" max="24" step="1">
-      <label>字体</label><select id="fontFamily"></select>
-      <label>行高：<span id="lhVal">1.7</span></label><input type="range" id="lineHeight" min="1.2" max="2.4" step="0.1">
-      <div class="row2"><div><label>正文字体颜色</label><input type="color" id="textColor"></div><div><label>强调色</label><input type="color" id="accent"></div></div>
-    </div>
-    <div class="module-step">
-      <label>背景颜色</label><input type="color" id="bgColor">
-      <label>背景图片URL（可选）</label><input type="text" id="bgImage" placeholder="https://...">
-      <label>背景暗化：<span id="dimVal">0</span>%</label><input type="range" id="bgDim" min="0" max="80" step="5">
-    </div>
-    <div class="module-step">
-      <label>气泡颜色 / 文字颜色</label>
-      <div class="row2"><div><label>我的气泡</label><input type="color" id="userBubble"></div><div><label>我的文字</label><input type="color" id="userText"></div></div>
-      <div class="row2"><div><label>KP气泡</label><input type="color" id="kpBubble"></div><div><label>KP文字</label><input type="color" id="kpText"></div></div>
-      <div class="row2"><div><label>伙伴气泡</label><input type="color" id="partnerBubble"></div><div><label>伙伴文字</label><input type="color" id="partnerText"></div></div>
-    </div>
-    <div class="module-step">
-      <label>气泡圆角：<span id="brVal">18</span> px</label><input type="range" id="bubbleRadius" min="0" max="24" step="1">
-      <label>气泡透明度：<span id="boVal">100</span>%</label><input type="range" id="bubbleOpacity" min="40" max="100" step="5">
-      <label>气泡最大宽度：<span id="mwVal">85</span>%</label><input type="range" id="msgWidth" min="50" max="95" step="5">
-      <label>消息间距：<span id="mgVal">12</span> px</label><input type="range" id="msgGap" min="4" max="28" step="2">
-    </div>
-    <div class="module-step"><label>打字机效果（KP逐字显示）</label><select id="typewriter"><option value="1">开启</option><option value="0">关闭</option></select></div>
-    <button id="btnResetAppearance" class="btn-secondary">恢复默认外观</button>
-  </div>
+  <button id="btnResetDrawer" style="margin-top:16px;color:#e74c3c;border-color:#5a2a2a">🔄 新开团</button>
 </div>
 
 <div id="combatModal">
@@ -1337,14 +1375,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
     <div class="combat-ctrl"><button id="btnCloseCombat" style="background:var(--bg);color:var(--text);border:1px solid var(--line)">关闭</button></div>
   </div>
 </div>
-
-<nav class="bottom-nav" id="bottomNav">
-  <button data-nav="Chat" class="active"><span class="ico">💬</span><span>跑团</span></button>
-  <button data-nav="Char"><span class="ico">📋</span><span>角色卡</span></button>
-  <button data-nav="Board"><span class="ico">🗂️</span><span>调查板</span></button>
-  <button data-nav="Module"><span class="ico">📖</span><span>模组</span></button>
-  <button data-nav="More"><span class="ico">☰</span><span>更多</span></button>
-</nav>
 
 <script>
 let SKILLS = [];
@@ -1389,10 +1419,7 @@ function applyAppearance() {
   else document.body.style.background = appearance.bg;
 }
 function saveAppearanceStorage() { try { localStorage.setItem('cocAppearance', JSON.stringify(appearance)); } catch(e) {} }
-function buildThemeButtons() {
-  const box = document.getElementById('themeBtns'); box.innerHTML = '';
-  THEMES.forEach(t => { const b = document.createElement('button'); b.className = 'theme-btn'; b.textContent = t.name; b.style.background = t.v.panel; b.style.color = t.v.text; b.style.borderColor = t.v.accent; b.onclick = () => { Object.assign(appearance, t.v); applyAppearance(); saveAppearanceStorage(); loadAppearancePanel(); }; box.appendChild(b); });
-}
+function buildThemeButtons() { const box = document.getElementById('themeBtns'); box.innerHTML = ''; THEMES.forEach(t => { const b = document.createElement('button'); b.className = 'theme-btn'; b.textContent = t.name; b.style.background = t.v.panel; b.style.color = t.v.text; b.style.borderColor = t.v.accent; b.onclick = () => { Object.assign(appearance, t.v); applyAppearance(); saveAppearanceStorage(); loadAppearancePanel(); }; box.appendChild(b); }); }
 function loadAppearancePanel() {
   document.getElementById('fontSize').value = appearance.fontSize; document.getElementById('fsVal').textContent = appearance.fontSize;
   let fi = FONT_OPTIONS.findIndex(f => f[1] === appearance.fontFamily); document.getElementById('fontFamily').value = fi < 0 ? 0 : fi;
@@ -1410,8 +1437,7 @@ function loadAppearancePanel() {
   document.getElementById('typewriter').value = appearance.typewriter ? '1' : '0';
 }
 function bindAppearanceControls() {
-  const F = document.getElementById('fontFamily');
-  FONT_OPTIONS.forEach((f, i) => { const opt = document.createElement('option'); opt.value = i; opt.textContent = f[0]; F.appendChild(opt); });
+  const F = document.getElementById('fontFamily'); FONT_OPTIONS.forEach((f, i) => { const opt = document.createElement('option'); opt.value = i; opt.textContent = f[0]; F.appendChild(opt); });
   F.onchange = () => { appearance.fontFamily = FONT_OPTIONS[parseInt(F.value)] ? FONT_OPTIONS[parseInt(F.value)][1] : DEFAULT_APPEARANCE.fontFamily; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('fontSize').oninput = () => { appearance.fontSize = parseInt(document.getElementById('fontSize').value)||15; document.getElementById('fsVal').textContent = appearance.fontSize; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('lineHeight').oninput = () => { appearance.lineHeight = parseFloat(document.getElementById('lineHeight').value)||1.7; document.getElementById('lhVal').textContent = appearance.lineHeight; applyAppearance(); saveAppearanceStorage(); };
@@ -1438,15 +1464,7 @@ function cleanMd(text) { return String(text==null?'':text).replace(/^#{1,6}[ \t]
 function pinToBoard(text) { const sel = prompt('把这条记入调查板哪一类？\n1=线索  2=NPC  3=目标  4=地点', '1'); const map = {'1':'clues','2':'npcs','3':'goals','4':'places'}; if (sel && map[sel]) { if (!board[map[sel]]) board[map[sel]] = []; board[map[sel]].push(cleanMd(text).trim()); saveBoard(); alert('已记入调查板'); } }
 function buildRow(role, text) { const row = document.createElement('div'); row.className = 'msg-row ' + role; const bubble = document.createElement('div'); bubble.className = 'msg ' + role; bubble.textContent = cleanMd(text); row.appendChild(bubble); const pin = document.createElement('button'); pin.className = 'pin-btn'; pin.textContent = '📌'; pin.title = '记入调查板'; pin.onclick = () => pinToBoard(text); row.appendChild(pin); return {row: row, bubble: bubble}; }
 function addMsg(role, text) { if (role === 'sys') { const div = document.createElement('div'); div.className = 'msg sys'; div.textContent = cleanMd(text); chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; } const r = buildRow(role, text); chatEl.appendChild(r.row); chatEl.scrollTop = chatEl.scrollHeight; return r.bubble; }
-function addMsgType(role, text) {
-  const full = cleanMd(text);
-  if (!appearance.typewriter || role !== 'kp') return addMsg(role, text);
-  const r = buildRow(role, text); chatEl.appendChild(r.row); const bubble = r.bubble; bubble.textContent = '';
-  let i = 0; const chunk = Math.max(1, Math.ceil(full.length / 150));
-  const timer = setInterval(() => { i += chunk; bubble.textContent = full.slice(0, i); chatEl.scrollTop = chatEl.scrollHeight; if (i >= full.length) { bubble.textContent = full; clearInterval(timer); } }, 15);
-  bubble.onclick = () => { bubble.textContent = full; clearInterval(timer); };
-  return bubble;
-}
+function addMsgType(role, text) { const full = cleanMd(text); if (!appearance.typewriter || role !== 'kp') return addMsg(role, text); const r = buildRow(role, text); chatEl.appendChild(r.row); const bubble = r.bubble; bubble.textContent = ''; let i = 0; const chunk = Math.max(1, Math.ceil(full.length / 150)); const timer = setInterval(() => { i += chunk; bubble.textContent = full.slice(0, i); chatEl.scrollTop = chatEl.scrollHeight; if (i >= full.length) { bubble.textContent = full; clearInterval(timer); } }, 15); bubble.onclick = () => { bubble.textContent = full; clearInterval(timer); }; return bubble; }
 function addTyping() { const div = document.createElement('div'); div.className = 'msg typing'; div.textContent = '🐙 正在输入…'; chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; }
 
 async function loadConfig() { const r = await fetch('/api/config'); const cfg = await r.json(); document.getElementById('cfgUrl').value = cfg.base_url || ''; document.getElementById('cfgKey').value = cfg.api_key || ''; document.getElementById('cfgModel').value = cfg.model || ''; document.getElementById('setup').style.display = (cfg.base_url && cfg.api_key && cfg.model) ? 'none' : 'block'; }
@@ -1464,11 +1482,10 @@ async function partnerAct() { const typing = addTyping(); const r = await fetch(
 
 function openDrawer() { document.getElementById('drawer').classList.add('open'); document.getElementById('drawerMask').style.display = 'block'; }
 function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('drawerMask').style.display = 'none'; }
-document.getElementById('btnMenu').onclick = openDrawer;
 document.getElementById('drawerMask').onclick = closeDrawer;
 function showPage(name) {
   ['Chat','Char','Board','Module','KpPersona','Partner','Save','Appearance'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
-  document.querySelectorAll('#drawer [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
+  document.querySelectorAll('.side-nav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
   document.querySelectorAll('#bottomNav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
   closeDrawer();
 }
@@ -1482,30 +1499,20 @@ function goPage(nav) {
   if (nav === 'Save') loadSaves();
   if (nav === 'Appearance') loadAppearancePanel();
 }
-document.querySelectorAll('#drawer [data-nav]').forEach(b => { b.onclick = () => goPage(b.dataset.nav); });
+document.querySelectorAll('.side-nav [data-nav]').forEach(b => { b.onclick = () => goPage(b.dataset.nav); });
 document.querySelectorAll('#bottomNav [data-nav]').forEach(b => { b.onclick = () => { if (b.dataset.nav === 'More') { openDrawer(); return; } goPage(b.dataset.nav); }; });
-document.getElementById('btnReset').onclick = async () => { if (!confirm('确定清空【当前团】的对话与记忆？（其他团不受影响）')) return; await fetch('/api/reset', {method:'POST'}); chatEl.innerHTML = ''; addMsg('sys', '已清空当前团的对话。'); closeDrawer(); };
+document.querySelectorAll('#drawer [data-nav]').forEach(b => { b.onclick = () => goPage(b.dataset.nav); });
+async function resetTeam() { if (!confirm('确定清空【当前团】的对话与记忆？（其他团不受影响）')) return; await fetch('/api/reset', {method:'POST'}); chatEl.innerHTML = ''; addMsg('sys', '已清空当前团的对话。'); closeDrawer(); }
+document.getElementById('btnResetSide').onclick = resetTeam;
+document.getElementById('btnResetDrawer').onclick = resetTeam;
 document.getElementById('btnSetup').onclick = () => { const s = document.getElementById('setup'); s.style.display = s.style.display==='none' ? 'block' : 'none'; };
 document.getElementById('btnSaveCfg').onclick = async () => { await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ base_url: document.getElementById('cfgUrl').value.trim(), api_key: document.getElementById('cfgKey').value.trim(), model: document.getElementById('cfgModel').value.trim() })}); document.getElementById('setup').style.display = 'none'; addMsg('sys', '配置已保存。'); };
 
 async function loadMeta() { const r = await fetch('/api/meta'); const m = await r.json(); SKILLS = m.skills || []; OCCUPATIONS = m.occupations || {}; }
-
 async function loadKpPersona() { const r = await fetch('/api/kp_persona'); const d = await r.json(); document.getElementById('kpPersonaText').value = d.persona || ''; }
 document.getElementById('btnSaveKpPersona').onclick = async () => { await fetch('/api/kp_persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({persona: document.getElementById('kpPersonaText').value})}); alert('KP人设已保存，会应用到所有团的KP'); };
-
 async function loadBoard() { const r = await fetch('/api/board'); board = await r.json(); renderBoard(); }
-function renderBoard() {
-  ['clues','npcs','goals','places'].forEach(type => {
-    const box = document.querySelector('.board-list[data-type="'+type+'"]'); if (!box) return; box.innerHTML = '';
-    (board[type]||[]).forEach((item, idx) => {
-      const div = document.createElement('div'); div.className = 'board-item';
-      const sp = document.createElement('span'); sp.textContent = item;
-      const edit = document.createElement('button'); edit.textContent = '✎'; edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } };
-      const del = document.createElement('button'); del.className = 'del'; del.textContent = '×'; del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); };
-      div.appendChild(sp); div.appendChild(edit); div.appendChild(del); box.appendChild(div);
-    });
-  });
-}
+function renderBoard() { ['clues','npcs','goals','places'].forEach(type => { const box = document.querySelector('.board-list[data-type="'+type+'"]'); if (!box) return; box.innerHTML = ''; (board[type]||[]).forEach((item, idx) => { const div = document.createElement('div'); div.className = 'board-item'; const sp = document.createElement('span'); sp.textContent = item; const edit = document.createElement('button'); edit.textContent = '✎'; edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } }; const del = document.createElement('button'); del.className = 'del'; del.textContent = '×'; del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); }; div.appendChild(sp); div.appendChild(edit); div.appendChild(del); box.appendChild(div); }); }); }
 async function saveBoard() { await fetch('/api/board', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(board)}); }
 document.querySelectorAll('[data-addbtn]').forEach(btn => { btn.onclick = () => { const type = btn.dataset.addbtn; const inp = document.querySelector('input[data-add="'+type+'"]'); const val = inp.value.trim(); if (!val) return; if (!board[type]) board[type] = []; board[type].push(val); inp.value = ''; saveBoard(); renderBoard(); }; });
 
@@ -1538,14 +1545,14 @@ function panelHTML(c) {
   html += '<div class="dv">MP <b><input type="number" class="curMp" value="'+c.cur.mp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="mpMax">'+d.mp_max+'</b></div>';
   html += '<div class="dv">SAN <b><input type="number" class="curSan" value="'+c.cur.san+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="sanMax">'+d.san_max+'</b></div>';
   html += '<div class="dv">DB <b class="dbVal">'+d.db+'</b></div><div class="dv">体格 <b class="buildVal">'+d.build+'</b></div><div class="dv">移动 <b class="movVal">'+d.mov+'</b></div></div></div>';
-  html += '<div class="card"><h2>⑦ 精神状态</h2><div style="display:flex;align-items:center;gap:10px"><div class="madnessText" style="flex:1">'+madText(c)+'</div><button type="button" class="btnCureMad" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 12px;border-radius:9px;cursor:pointer">解除疯狂</button></div></div>';
+  html += '<div class="card"><h2>⑦ 精神状态</h2><div style="display:flex;align-items:center;gap:10px"><div class="madnessText" style="flex:1">'+madText(c)+'</div><button type="button" class="btnCureMad" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 12px;border-radius:10px;cursor:pointer">解除疯狂</button></div></div>';
   html += '<div class="card"><h2>④ 技能（★为本职）</h2><div class="skillgrid">';
   SKILLS.forEach(s => { const isOcc = (c.occ_skills||[]).indexOf(s) >= 0; html += '<div class="skillrow'+(isOcc?' occ':'')+'" data-skill="'+s+'"><span class="sn">'+s+' <span class="st" style="'+(isOcc?'':'display:none')+'">★</span></span><button type="button" class="step" data-step="-5" data-skill="'+s+'">−</button><input type="number" data-skill="'+s+'" value="'+(c.skills[s]||0)+'"><button type="button" class="step" data-step="5" data-skill="'+s+'">＋</button></div>'; });
   html += '</div></div>';
   html += '<div class="card"><h2>⑤ 背景故事</h2><div class="grid2">';
   [['desc','个人描述'],['belief','思想/信念'],['people','重要之人'],['places','意义非凡之地'],['possessions','宝贵之物'],['traits','特质'],['scars','伤疤'],['phobias','恐惧症/躁狂症']].forEach(b => { html += '<div class="field"><label>'+b[1]+'</label><textarea data-bg="'+b[0]+'">'+esc(c.background[b[0]]||'')+'</textarea></div>'; });
   html += '</div></div>';
-  html += '<div class="card"><h2>⑥ 武器表</h2><div class="weaponList"></div><button type="button" class="btnAddWeapon" style="background:var(--bg);border:1px dashed var(--line);color:var(--text);padding:8px 16px;border-radius:9px;cursor:pointer">＋ 添加武器</button></div>';
+  html += '<div class="card"><h2>⑥ 武器表</h2><div class="weaponList"></div><button type="button" class="btnAddWeapon" style="background:var(--bg);border:1px dashed var(--line);color:var(--text);padding:8px 16px;border-radius:10px;cursor:pointer">＋ 添加武器</button></div>';
   html += '<div class="savebar"><button type="button" class="btnSaveChar">保存</button><button type="button" class="btnSetCur">设为当前卡</button><button type="button" class="btnDelChar">删除</button></div>';
   return html;
 }
@@ -1711,8 +1718,8 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第二十三版 v23）")
-    print(f"  本机/容器端口：{PORT}")
+    print("  CoC AI 跑团助手 已启动（第二十四版 v24）")
+    print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
     print("=" * 46)
