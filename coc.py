@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第二十八版(v28)：步进器替代滑块 / 本地背景图 / 双记忆注入 / 手机加号菜单
+# CoC AI 跑团助手 第二十九版(v29)：技能点自动计算 / 新手教程 / 状态行重排
 # 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
@@ -1109,7 +1109,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v28</title>
+<title>CoC AI 跑团助手 v29</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#ffffff; --soft:#f6f6f6; --line:#ececec; --text:#111111; --dim:#8e8e8e;
@@ -1183,7 +1183,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   body.skin-ins #btnKpReply{background-image:var(--ins)}
   #help{font-size:10px;color:#b5b5b5;margin-top:8px;text-align:center;letter-spacing:.2px}
   /* 通用页面 */
-  #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView{flex:1;display:none;overflow-y:auto;overflow-x:hidden;padding:20px;min-width:0}
+  #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView,#tutorialView{flex:1;display:none;overflow-y:auto;overflow-x:hidden;padding:20px;min-width:0}
   #charView{padding:0}
   .char-wrap{display:flex;height:100%;min-width:0}
   .char-side{width:192px;flex-shrink:0;border-right:1px solid var(--line);padding:20px 12px 20px 18px;overflow-y:auto}
@@ -1226,6 +1226,10 @@ HTML_PAGE = r'''<!DOCTYPE html>
   body.skin-ins .btnSaveChar{background-image:var(--ins);border:none}
   .btnDelChar{background:none;color:#c0392b;border:1px solid #f0d8d8}
   .btnSetCur{background:none;color:#444;border:1px solid var(--line)}
+  /* 技能点统计 */
+  .pointbar{background:var(--soft);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:2;color:#666}
+  .pointbar b{color:var(--text)}
+  .pointbar .lbl{color:var(--dim)}
   /* 存档 / 模组 / 面板 */
   .save-panel,.module-panel{max-width:720px;margin:0 auto;width:100%;min-width:0}
   .save-panel h2,.module-panel h2{font-size:14px;font-weight:700;letter-spacing:.5px;margin-bottom:14px}
@@ -1254,7 +1258,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   #partnerSaveBtn,#btnSaveKpPersona{background:var(--accent);color:#fff;border:none;padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
   body.skin-ins #partnerSaveBtn,body.skin-ins #btnSaveKpPersona{background-image:var(--ins)}
   .btn-secondary{background:none;color:#555;border:1px solid var(--line);padding:10px 18px;border-radius:20px;cursor:pointer;font-size:13px;margin-top:10px;font-family:inherit}
-  /* 步进器行（替代滑块） */
+  /* 步进器行 */
   .setrow{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
   .setrow:last-child{border-bottom:none}
   .setrow .sl{color:#555}
@@ -1282,6 +1286,14 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .board-add{display:flex;gap:6px}
   .board-add input{flex:1;background:var(--soft);border:1px solid transparent;color:var(--text);padding:8px 12px;border-radius:10px;font-size:13px;outline:none}
   .board-add button{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:0 14px;cursor:pointer;font-size:15px}
+  /* 教程 */
+  .tut h3{font-size:13px;font-weight:700;margin-bottom:8px;color:var(--text)}
+  .tut p{font-size:13px;line-height:1.9;color:#444;margin-bottom:6px}
+  .tut .note{font-size:11px;color:var(--dim)}
+  .tuttable{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0 4px}
+  .tuttable td{border-bottom:1px solid var(--line);padding:7px 6px;vertical-align:top;line-height:1.7}
+  .tuttable td:first-child{width:118px;color:var(--text);white-space:nowrap}
+  .tut code{background:var(--soft);padding:1px 6px;border-radius:5px;font-size:12px;color:#333}
   /* 长按菜单 */
   #msgMenu{position:fixed;z-index:300;display:none;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 34px rgba(0,0,0,.16);padding:6px;min-width:158px}
   #msgMenu button{display:block;width:100%;text-align:left;background:none;border:none;padding:10px 14px;font-size:13px;border-radius:9px;color:var(--text);cursor:pointer;font-family:inherit}
@@ -1305,18 +1317,24 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .dimtxt{color:var(--dim);font-size:12px}
   .roundtag{color:var(--text);font-weight:400;margin-left:6px}
   .nowline{font-size:12px;color:var(--dim);margin-bottom:8px}
-  .cpart{display:flex;align-items:center;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;font-size:13px}
+  /* 参战者卡片：名字一行，DEX/HP 一行 */
+  .cpart{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;background:var(--panel)}
   .cpart.cur{border-color:#111;background:var(--soft)}
   body.skin-ins .cpart.cur{border-color:#dc2743}
-  .cpart .cname{flex:1}
-  .cpart .chp{color:#c0392b;font-size:12px}
-  .cpart button{background:none;border:1px solid var(--line);color:#666;border-radius:7px;padding:2px 7px;cursor:pointer;font-size:11px}
+  .cpart .crow{display:flex;align-items:center;gap:6px}
+  .cpart .cname{flex:1;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .cpart .cbtn{display:flex;gap:4px;flex-shrink:0}
+  .cpart .cbtn button{background:none;border:1px solid var(--line);color:#666;border-radius:7px;padding:3px 8px;cursor:pointer;font-size:11px;font-family:inherit}
+  .cpart .cbtn button.del{color:#c0392b;border-color:#f0d8d8}
+  .cpart .cmeta{display:flex;gap:14px;margin-top:6px;font-size:12px;color:var(--dim)}
+  .cpart .cmeta b{color:var(--text);font-weight:600}
   .combat-ctrl{display:flex;gap:6px;margin:10px 0;flex-wrap:wrap}
   .combat-ctrl button{flex:1;min-width:70px;padding:9px;border-radius:10px;cursor:pointer;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:12px;font-family:inherit}
   .combat-ctrl button.primary{background:var(--accent);color:#fff;border-color:transparent}
   .combat-ctrl button.danger{color:#c0392b;border-color:#f0d8d8}
-  .combat-add{display:grid;grid-template-columns:1.5fr .7fr .7fr;gap:6px;margin-top:6px}
-  .combat-add input{background:var(--soft);border:1px solid transparent;color:var(--text);padding:8px 10px;border-radius:9px;font-size:12px;outline:none}
+  .combat-add{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+  .combat-add input{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 10px;border-radius:9px;font-size:12px;outline:none}
+  .combat-add input:first-child{grid-column:span 2}
   /* 抽屉 */
   #drawerMask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:150}
   #drawer{position:fixed;top:0;left:0;bottom:0;width:250px;background:var(--panel);border-right:1px solid var(--line);z-index:160;transform:translateX(-100%);transition:transform .22s;padding:22px 14px;overflow-y:auto}
@@ -1338,7 +1356,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
     .char-main{padding:14px 14px 24px}
     .skillgrid{grid-template-columns:repeat(2,1fr)}
     .grid{grid-template-columns:repeat(2,1fr)}
-    #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView{padding:14px}
+    #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView,#tutorialView{padding:14px}
     header{padding:0 12px;height:50px}
     .brand h1{font-size:14px}
     #chat{padding:16px 14px 8px}
@@ -1350,6 +1368,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
     #inputRow{gap:6px}
     #help{font-size:9px;margin-top:6px}
     .setrow{padding:9px 0}
+    .tuttable td:first-child{width:100px}
   }
 </style>
 </head>
@@ -1368,6 +1387,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
       <button data-nav="Partner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M18.5 8v5M16 10.5h5"/></svg>伙伴</button>
       <button data-nav="Save"><svg viewBox="0 0 24 24"><path d="M4 7.5A2 2 0 0 1 6 5.5h3.6l1.8 2H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>存档 / 团</button>
       <button data-nav="Appearance"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg>外观</button>
+      <button data-nav="Tutorial"><svg viewBox="0 0 24 24"><path d="M12 6.5C10.5 5 8.5 4.5 6 4.5v13c2.5 0 4.5.5 6 2 1.5-1.5 3.5-2 6-2v-13c-2.5 0-4.5.5-6 2z"/><path d="M12 6.5v13"/></svg>新手教程</button>
     </nav>
     <div class="side-bottom"><button id="btnResetSide">新开一团</button></div>
   </aside>
@@ -1535,6 +1555,67 @@ HTML_PAGE = r'''<!DOCTYPE html>
         <button id="btnResetAppearance" class="btn-secondary">恢复默认</button>
       </div>
     </div>
+
+    <div id="tutorialView">
+      <div class="module-panel tut">
+        <h2>新手教程</h2>
+        <div class="module-step">
+          <h3>一、第一次使用，按这个顺序来</h3>
+          <p>1. 点右上角齿轮，填「接口地址 / 密钥 / 模型名」，保存。DeepSeek 填 https://api.deepseek.com + deepseek-chat。</p>
+          <p>2. 去「角色卡」新建一张调查员卡。填完属性后选职业，点「填入技能基础值」，再分配技能点。</p>
+          <p>3. 去「模组」粘贴整篇模组，保存，再点「生成带团手册」，等 AI 读完。这一步能让 KP 有模组可依。</p>
+          <p>4. 回到「跑团」，描述你的行动，按 Enter 发送，点右下角 ▶ 让 KP 回复。</p>
+        </div>
+        <div class="module-step">
+          <h3>二、指令表</h3>
+          <p>在输入框直接输指令，句首的「.」或「。」都认，中间可以不加空格。</p>
+          <table class="tuttable">
+            <tr><td><code>.r 3d6</code></td><td>掷骰。支持 <code>1d100</code>、<code>3d6+1d4+2</code></td></tr>
+            <tr><td><code>.ra 侦查</code></td><td>技能检定，自动读当前角色卡上的数值</td></tr>
+            <tr><td><code>.ra 侦查 60</code></td><td>手动指定数值检定</td></tr>
+            <tr><td><code>.rab 闪避</code></td><td>奖励骰（掷两个十位，取好的那个）</td></tr>
+            <tr><td><code>.rap 闪避</code></td><td>惩罚骰（取差的那个）</td></tr>
+            <tr><td><code>.sc 0/1d3</code></td><td>理智检定。成功损失 0，失败损失 1d3</td></tr>
+            <tr><td><code>.hp -3</code></td><td>扣 3 点血。<code>.hp +2</code> 回血，<code>.hp</code> 只看不扣</td></tr>
+            <tr><td><code>.san -2</code></td><td>理智加减。<code>.san</code> 只看</td></tr>
+            <tr><td><code>.luck -5</code></td><td>幸运加减。<code>.luck</code> 只看</td></tr>
+            <tr><td><code>.en 侦查</code></td><td>技能成长检定，通常在跑团结束后结算</td></tr>
+            <tr><td><code>.ti</code></td><td>临时疯狂（掷 1d10 症状 + 1d10 轮数）</td></tr>
+            <tr><td><code>.li</code></td><td>不定性疯狂</td></tr>
+            <tr><td><code>.rh 1d100</code></td><td>暗骰，结果不展示给 KP</td></tr>
+          </table>
+          <p class="note">指令结果会以「【玩家操作】.ra 侦查 → 结果」写进对话，KP 不会替你掷骰。</p>
+        </div>
+        <div class="module-step">
+          <h3>三、跑团常识</h3>
+          <p><b>检定</b>：KP 说「过一个侦查」，你打 <code>.ra 侦查</code>。D100 越小越好。</p>
+          <p><b>成功等级</b>：≤技能值 = 普通成功；≤技能值一半 = 困难成功；≤技能值五分之一 = 极难成功。掷出 01 是大成功，掷出 96-100（技能值低时 100）是大失败。</p>
+          <p><b>奖励骰 / 惩罚骰</b>：有利条件用 <code>.rab</code>，不利条件用 <code>.rap</code>。</p>
+          <p><b>孤注一掷</b>：检定失败后可以申请重掷一次，代价是失败后果更严重，由 KP 决定。</p>
+          <p><b>幸运</b>：可以花幸运值把失败的检定拉回来，一点幸运换一点差值。<code>.luck -5</code> 扣。</p>
+          <p><b>理智</b>：见到恐怖事物过 <code>.sc</code>，SAN 归零角色就疯了。</p>
+        </div>
+        <div class="module-step">
+          <h3>四、每个页面是干嘛的</h3>
+          <p><b>跑团</b>：主界面。输入行动、掷骰、让 KP 或伙伴说话。</p>
+          <p><b>角色卡</b>：你的调查员。属性、技能、HP/MP/SAN、武器、背景。</p>
+          <p><b>调查板</b>：你自己的笔记，只有你能看，KP 看不到。</p>
+          <p><b>记忆</b>：玩家已知情报 + KP 秘密记忆，两份都会给 KP，让它既不忘设定也不剧透。</p>
+          <p><b>模组</b>：粘模组、生成带团手册、写当前进度。</p>
+          <p><b>KP人设</b>：设定 KP 说话风格，全局共用。</p>
+          <p><b>伙伴</b>：让另一个 AI 扮演队友，和你一起调查。</p>
+          <p><b>存档/团</b>：每个团独立记忆和模组，可导出备份。</p>
+          <p><b>外观</b>：主题、字体、气泡、配色、背景图。</p>
+        </div>
+        <div class="module-step">
+          <h3>五、几个小技巧</h3>
+          <p>· <b>长按消息</b>（电脑右键）可以编辑、删除、重新 roll、把内容记进调查板。</p>
+          <p>· 输入框左边 <b>🎭</b> 让伙伴说话，<b>盾牌</b> 打开状态/战斗面板，手机上是「＋」菜单里。</p>
+          <p>· 每跑一段，记得回「模组」更新一次进度，KP 会照着进度带队，不会跳步。</p>
+          <p>· 云部署前一定先「导出全部备份」，免费层重新部署会清档。</p>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1553,6 +1634,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   <button data-nav="Partner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/></svg>伙伴</button>
   <button data-nav="Save"><svg viewBox="0 0 24 24"><path d="M4 7.5A2 2 0 0 1 6 5.5h3.6l1.8 2H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>存档 / 团</button>
   <button data-nav="Appearance"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg>外观</button>
+  <button data-nav="Tutorial"><svg viewBox="0 0 24 24"><path d="M12 6.5C10.5 5 8.5 4.5 6 4.5v13c2.5 0 4.5.5 6 2 1.5-1.5 3.5-2 6-2v-13c-2.5 0-4.5.5-6 2z"/><path d="M12 6.5v13"/></svg>新手教程</button>
   <button id="btnResetDrawer" class="danger">新开一团</button>
 </div>
 
@@ -1587,6 +1669,15 @@ let lastKpIdx = -1;
 
 const chatEl = document.getElementById('chat');
 const input = document.getElementById('input');
+
+const SKILL_BASE = {
+  '会计':5,'人类学':1,'估价':5,'考古':1,'技艺':5,'取悦':15,'攀爬':20,'计算机':5,'信用评级':0,
+  '克苏鲁神话':0,'乔装':5,'闪避':'dex','汽车驾驶':20,'电气维修':10,'电子学':1,'话术':5,
+  '格斗':25,'射击':20,'急救':30,'历史':5,'恐吓':15,'跳跃':20,'外语':1,'法律':5,'图书馆':20,
+  '聆听':20,'锁匠':1,'机械维修':10,'医学':1,'博物学':10,'导航':10,'神秘学':5,'操作重型机械':1,
+  '说服':10,'驾驶':1,'精神分析':1,'心理学':10,'骑术':5,'科学':1,'侦查':25,'潜行':20,
+  '妙手':10,'生存':10,'游泳':20,'投掷':20,'追踪':10,'驯兽':5,'母语':'edu'
+};
 
 const FONT_OPTIONS = [['微软雅黑','"Microsoft YaHei", system-ui, sans-serif'],['宋体','SimSun, serif'],['楷体','KaiTi, STKaiti, serif'],['黑体','SimHei, sans-serif'],['Georgia','Georgia, serif'],['等宽','Consolas, monospace']];
 
@@ -1826,7 +1917,7 @@ function openDrawer() { document.getElementById('drawer').classList.add('open');
 function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('drawerMask').style.display = 'none'; }
 document.getElementById('drawerMask').onclick = closeDrawer;
 function showPage(name) {
-  ['Chat','Char','Board','Memory','Module','KpPersona','Partner','Save','Appearance'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
+  ['Chat','Char','Board','Memory','Module','KpPersona','Partner','Save','Appearance','Tutorial'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
   document.querySelectorAll('.side-nav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
   document.querySelectorAll('#drawer [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
   closeDrawer();
@@ -1892,7 +1983,56 @@ function calcDerived(a) {
   let mov = (str>=siz && dex>=siz) ? 9 : (str>=siz || dex>=siz ? 8 : 7);
   return {hp_max:Math.floor((con+siz)/10), mp_max:Math.floor(pow/5), san_max:pow, db:db, build:build, mov:mov};
 }
-function emptyChar() { const skills = {}; SKILLS.forEach(s => skills[s] = 0); return { id: Date.now().toString(36) + Math.random().toString(36).slice(2,6), info: {name:'',player:'',occupation:'',age:'',sex:'',residence:'',birthplace:'',note:''}, attributes: {STR:0,CON:0,SIZ:0,DEX:0,APP:0,INT:0,POW:0,EDU:0,LUCK:0}, cur: {hp:0,mp:0,san:0}, skills: skills, occ_skills: [], background: {desc:'',belief:'',people:'',places:'',possessions:'',traits:'',scars:'',phobias:''}, weapons: [], madness: {type:'',symptom:'',rounds:0} }; }
+function baseOf(name, attrs) {
+  const b = SKILL_BASE[name];
+  if (b === 'dex') return Math.floor((attrs.DEX || 0) / 2);
+  if (b === 'edu') return attrs.EDU || 0;
+  return (b === undefined) ? 0 : b;
+}
+function evalOccPoints(expr, a) {
+  const M = {'教育':'EDU','外貌':'APP','敏捷':'DEX','力量':'STR','意志':'POW','智力':'INT','体质':'CON','体型':'SIZ'};
+  let total = 0;
+  String(expr || '').split(/[＋+]/).forEach(seg => {
+    seg = seg.trim(); if (!seg) return;
+    const parts = seg.split('或').map(s => s.trim()).filter(Boolean);
+    let groupMul = 1;
+    parts.forEach(p => { const m = p.match(/×\s*(\d+)/); if (m) groupMul = Math.max(groupMul, parseInt(m[1])); });
+    let best = 0;
+    parts.forEach(p => {
+      const m = p.match(/^(教育|外貌|敏捷|力量|意志|智力|体质|体型)(?:×\s*(\d+))?$/);
+      if (m) { const key = M[m[1]]; const mul = m[2] ? parseInt(m[2]) : groupMul; best = Math.max(best, (a[key] || 0) * mul); }
+    });
+    total += best;
+  });
+  return total;
+}
+function updatePoints(panel, c) {
+  if (!panel || !c) return;
+  const occ = (c.info.occupation && OCCUPATIONS[c.info.occupation]) ? OCCUPATIONS[c.info.occupation] : null;
+  const occPts = occ ? evalOccPoints(occ.points, c.attributes) : 0;
+  const intPts = (c.attributes.INT || 0) * 2;
+  let occUsed = 0, intUsed = 0;
+  SKILLS.forEach(s => {
+    const gain = Math.max(0, (c.skills[s] || 0) - baseOf(s, c.attributes));
+    if ((c.occ_skills || []).indexOf(s) >= 0) occUsed += gain; else intUsed += gain;
+  });
+  const set = (cls, v) => { const el = panel.querySelector('.' + cls); if (el) el.textContent = v; };
+  set('occPts', occ ? occPts : '—');
+  set('occFormula', occ ? occ.points : '先选职业');
+  set('occUsed', occUsed);
+  set('occLeft', occ ? (occPts - occUsed) : '—');
+  set('intPts', intPts);
+  set('intUsed', intUsed);
+  set('intLeft', intPts - intUsed);
+  const l1 = panel.querySelector('.occLeft'), l2 = panel.querySelector('.intLeft');
+  if (l1) l1.style.color = (occPts - occUsed) < 0 ? '#c0392b' : '';
+  if (l2) l2.style.color = (intPts - intUsed) < 0 ? '#c0392b' : '';
+}
+function emptyChar() {
+  const skills = {};
+  SKILLS.forEach(s => { skills[s] = baseOf(s, {DEX:0, EDU:0}); });
+  return { id: Date.now().toString(36) + Math.random().toString(36).slice(2,6), info: {name:'',player:'',occupation:'',age:'',sex:'',residence:'',birthplace:'',note:''}, attributes: {STR:0,CON:0,SIZ:0,DEX:0,APP:0,INT:0,POW:0,EDU:0,LUCK:0}, cur: {hp:0,mp:0,san:0}, skills: skills, occ_skills: [], background: {desc:'',belief:'',people:'',places:'',possessions:'',traits:'',scars:'',phobias:''}, weapons: [], madness: {type:'',symptom:'',rounds:0} };
+}
 function madText(c) { const m = c.madness || {}; if (m.type) return '当前：<b style="color:#c0392b">'+esc(m.type)+'疯狂</b>（'+esc(m.symptom||'')+ (m.rounds? '，剩余 '+m.rounds+' 轮':'') +'）'; return '<span style="color:var(--dim)">精神正常</span>'; }
 function panelHTML(c) {
   const occOpts = ['<option value="">— 自定义职业 —</option>'].concat(Object.keys(OCCUPATIONS).map(o => '<option value="'+o+'">'+o+'</option>')).join('');
@@ -1913,7 +2053,14 @@ function panelHTML(c) {
   html += '<div class="dv">SAN <b><input type="number" class="curSan" value="'+c.cur.san+'" style="'+numStyle+'"></b> / 最大 <b class="sanMax">'+d.san_max+'</b></div>';
   html += '<div class="dv">DB <b class="dbVal">'+d.db+'</b></div><div class="dv">体格 <b class="buildVal">'+d.build+'</b></div><div class="dv">移动 <b class="movVal">'+d.mov+'</b></div></div></div>';
   html += '<div class="card"><h2>⑦ 精神状态</h2><div style="display:flex;align-items:center;gap:10px"><div class="madnessText" style="flex:1;font-size:13px">'+madText(c)+'</div><button type="button" class="btnCureMad" style="background:var(--soft);border:none;color:#555;padding:6px 14px;border-radius:16px;cursor:pointer;font-size:12px;font-family:inherit">解除疯狂</button></div></div>';
-  html += '<div class="card"><h2>④ 技能（★为本职）</h2><div class="skillgrid">';
+  html += '<div class="card"><h2>④ 技能（★为本职）</h2>';
+  html += '<div class="pointbar">'
+    + '<div>职业技能点 <b class="occPts">—</b> <span class="lbl">（<span class="occFormula">先选职业</span>）</span>　已用 <b class="occUsed">0</b>　剩余 <b class="occLeft">—</b></div>'
+    + '<div>兴趣点 <b class="intPts">—</b> <span class="lbl">（智力×2）</span>　已用 <b class="intUsed">0</b>　剩余 <b class="intLeft">—</b></div>'
+    + '<div class="lbl" style="font-size:11px;line-height:1.6;margin-top:2px">职业点只能加在★本职技能上；兴趣点加在其余技能上。超出会标红。</div>'
+    + '</div>';
+  html += '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><button type="button" class="btnFillBase" style="background:none;border:1px solid var(--line);color:#555;padding:7px 14px;border-radius:16px;cursor:pointer;font-size:12px;font-family:inherit">填入技能基础值</button></div>';
+  html += '<div class="skillgrid">';
   SKILLS.forEach(s => { const isOcc = (c.occ_skills||[]).indexOf(s) >= 0; html += '<div class="skillrow'+(isOcc?' occ':'')+'" data-skill="'+s+'"><span class="sn">'+s+' <span class="st" style="'+(isOcc?'':'display:none')+'">★</span></span><button type="button" class="step" data-step="-5" data-skill="'+s+'">−</button><input type="number" data-skill="'+s+'" value="'+(c.skills[s]||0)+'"><button type="button" class="step" data-step="5" data-skill="'+s+'">＋</button></div>'; });
   html += '</div></div>';
   html += '<div class="card"><h2>⑤ 背景故事</h2><div class="grid2">';
@@ -1932,19 +2079,26 @@ function bindPanelEvents(panel, c) {
   sel.value = c.info.occupation || '';
   function updateOccHint() { if (c.info.occupation && OCCUPATIONS[c.info.occupation]) panel.querySelector('.occHint').textContent = '信用评级：'+OCCUPATIONS[c.info.occupation].credit+'　｜　技能点：'+OCCUPATIONS[c.info.occupation].points; else if (c.info.occupation) panel.querySelector('.occHint').textContent = '自定义职业。'; else panel.querySelector('.occHint').textContent = '自定义职业：请自行填写职业名。'; }
   updateOccHint();
-  sel.onchange = () => { const o = sel.value; if (OCCUPATIONS[o]) { c.info.occupation = o; c.occ_skills = OCCUPATIONS[o].skills.slice(); } else { c.info.occupation = ''; c.occ_skills = []; } updateOccHint(); updateSkillStars(panel, c); scheduleSave(); };
+  sel.onchange = () => { const o = sel.value; if (OCCUPATIONS[o]) { c.info.occupation = o; c.occ_skills = OCCUPATIONS[o].skills.slice(); } else { c.info.occupation = ''; c.occ_skills = []; } updateOccHint(); updateSkillStars(panel, c); updatePoints(panel, c); scheduleSave(); };
   const cureBtn = panel.querySelector('.btnCureMad'); if (cureBtn) cureBtn.onclick = () => { c.madness = {type:'',symptom:'',rounds:0}; panel.querySelector('.madnessText').innerHTML = madText(c); scheduleSave(); };
+  const fillBtn = panel.querySelector('.btnFillBase');
+  if (fillBtn) fillBtn.onclick = () => {
+    SKILLS.forEach(s => { const b = baseOf(s, c.attributes); if ((c.skills[s] || 0) < b) c.skills[s] = b; });
+    panel.querySelectorAll('input[data-skill]').forEach(el => { el.value = c.skills[el.dataset.skill] || 0; });
+    updatePoints(panel, c); scheduleSave();
+  };
   panel.querySelectorAll('[data-info]').forEach(el => { el.oninput = () => { c.info[el.dataset.info] = el.value; scheduleSave(); }; });
-  panel.querySelectorAll('[data-attr]').forEach(el => { el.oninput = () => { c.attributes[el.dataset.attr] = parseInt(el.value)||0; updateDerived(panel, c); scheduleSave(); }; });
-  panel.querySelectorAll('input[data-skill]').forEach(el => { el.oninput = () => { c.skills[el.dataset.skill] = parseInt(el.value)||0; scheduleSave(); }; });
+  panel.querySelectorAll('[data-attr]').forEach(el => { el.oninput = () => { c.attributes[el.dataset.attr] = parseInt(el.value)||0; updateDerived(panel, c); updatePoints(panel, c); scheduleSave(); }; });
+  panel.querySelectorAll('input[data-skill]').forEach(el => { el.oninput = () => { c.skills[el.dataset.skill] = parseInt(el.value)||0; updatePoints(panel, c); scheduleSave(); }; });
   panel.querySelectorAll('[data-bg]').forEach(el => { el.oninput = () => { c.background[el.dataset.bg] = el.value; scheduleSave(); }; });
   panel.querySelectorAll('.curHp, .curMp, .curSan').forEach(el => { const k = el.classList.contains('curHp') ? 'hp' : (el.classList.contains('curMp') ? 'mp' : 'san'); el.oninput = () => { c.cur[k] = parseInt(el.value)||0; scheduleSave(); }; });
-  panel.querySelectorAll('.step').forEach(btn => { btn.onclick = () => { const step = parseInt(btn.dataset.step) || 0; const attrKey = btn.dataset.attr, skillKey = btn.dataset.skill; let inputEl = null; if (attrKey) inputEl = panel.querySelector('input[data-attr="'+attrKey+'"]'); if (skillKey) inputEl = panel.querySelector('input[data-skill="'+skillKey+'"]'); if (!inputEl) return; let v = parseInt(inputEl.value) || 0; v = Math.max(0, Math.min(99, v + step)); inputEl.value = v; if (attrKey) { c.attributes[attrKey] = v; updateDerived(panel, c); } if (skillKey) { c.skills[skillKey] = v; } scheduleSave(); }; });
+  panel.querySelectorAll('.step').forEach(btn => { btn.onclick = () => { const step = parseInt(btn.dataset.step) || 0; const attrKey = btn.dataset.attr, skillKey = btn.dataset.skill; let inputEl = null; if (attrKey) inputEl = panel.querySelector('input[data-attr="'+attrKey+'"]'); if (skillKey) inputEl = panel.querySelector('input[data-skill="'+skillKey+'"]'); if (!inputEl) return; let v = parseInt(inputEl.value) || 0; v = Math.max(0, Math.min(99, v + step)); inputEl.value = v; if (attrKey) { c.attributes[attrKey] = v; updateDerived(panel, c); } if (skillKey) { c.skills[skillKey] = v; } updatePoints(panel, c); scheduleSave(); }; });
   renderWeapons(panel, c);
   panel.querySelector('.btnAddWeapon').onclick = () => { c.weapons.push({name:'',skill:'',damage:'',note:''}); renderWeapons(panel, c); scheduleSave(); };
   panel.querySelector('.btnSaveChar').onclick = () => { saveChars(true); alert('已保存'); };
   panel.querySelector('.btnSetCur').onclick = () => { charsData.current = c.id; showCurrentPanel(); renderCharList(); saveChars(false); alert('已设为当前卡'); };
   panel.querySelector('.btnDelChar').onclick = () => { deleteChar(c); };
+  updatePoints(panel, c);
 }
 function buildPanel(c) { const panel = document.createElement('div'); panel.className = 'char-panel'; panel.dataset.cid = c.id; panel.style.display = 'none'; panel.innerHTML = panelHTML(c); bindPanelEvents(panel, c); return panel; }
 function buildCharUI() { const main = document.getElementById('charMain'); main.innerHTML = ''; charPanels = {}; if (!charsData.characters.length) { main.innerHTML = '<p style="color:var(--dim);padding:10px;font-size:13px">点「新建角色卡」开始录入。</p>'; renderCharList(); return; } if (!charsData.current || !charsData.characters.find(c => c.id === charsData.current)) charsData.current = charsData.characters[0].id; charsData.characters.forEach(c => { const p = buildPanel(c); main.appendChild(p); charPanels[c.id] = p; }); showCurrentPanel(); renderCharList(); }
@@ -1966,11 +2120,17 @@ function renderCombat() {
   document.getElementById('combatNow').textContent = acting ? ('当前行动：' + acting.name) : '';
   sorted.forEach((p, i) => {
     const div = document.createElement('div'); div.className = 'cpart' + (i === combat.turnIndex ? ' cur' : '');
-    div.innerHTML = '<span class="cname">'+(i+1)+'. '+esc(p.name)+'（DEX '+p.dex+'）</span><span class="chp">HP '+p.hp+'/'+p.hpMax+'</span>';
-    const minus = document.createElement('button'); minus.textContent = 'HP-'; minus.onclick = () => { p.hp = Math.max(0, p.hp-1); saveCombat(); renderCombat(); };
-    const plus = document.createElement('button'); plus.textContent = 'HP+'; plus.onclick = () => { p.hp = Math.min(p.hpMax, p.hp+1); saveCombat(); renderCombat(); };
-    const rm = document.createElement('button'); rm.textContent = '×'; rm.onclick = () => { combat.participants = combat.participants.filter(x => x !== p); saveCombat(); renderCombat(); };
-    div.appendChild(minus); div.appendChild(plus); div.appendChild(rm); list.appendChild(div);
+    const crow = document.createElement('div'); crow.className = 'crow';
+    const nm = document.createElement('span'); nm.className = 'cname'; nm.textContent = (i + 1) + '. ' + p.name;
+    const btns = document.createElement('span'); btns.className = 'cbtn';
+    const minus = document.createElement('button'); minus.textContent = 'HP−'; minus.onclick = () => { p.hp = Math.max(0, p.hp - 1); saveCombat(); renderCombat(); };
+    const plus = document.createElement('button'); plus.textContent = 'HP＋'; plus.onclick = () => { p.hp = Math.min(p.hpMax, p.hp + 1); saveCombat(); renderCombat(); };
+    const rm = document.createElement('button'); rm.className = 'del'; rm.textContent = '移除'; rm.onclick = () => { combat.participants = combat.participants.filter(x => x !== p); saveCombat(); renderCombat(); };
+    btns.appendChild(minus); btns.appendChild(plus); btns.appendChild(rm);
+    crow.appendChild(nm); crow.appendChild(btns);
+    const meta = document.createElement('div'); meta.className = 'cmeta';
+    meta.innerHTML = '<span>DEX <b>' + p.dex + '</b></span><span>HP <b>' + p.hp + '</b> / ' + p.hpMax + '</span>';
+    div.appendChild(crow); div.appendChild(meta); list.appendChild(div);
   });
 }
 function statRow(label, value, unit, cid, key) {
@@ -2014,7 +2174,7 @@ function adjustStat(cid, key, delta) {
   else if (key === 'luck') { c.attributes.LUCK = Math.max(0, (c.attributes.LUCK||0) + delta); }
   saveChars(false);
   const p = charPanels[c.id];
-  if (p) { const hpI = p.querySelector('.curHp'); if (hpI) hpI.value = c.cur.hp; const mpI = p.querySelector('.curMp'); if (mpI) mpI.value = c.cur.mp; const sanI = p.querySelector('.curSan'); if (sanI) sanI.value = c.cur.san; const lk = p.querySelector('input[data-attr="LUCK"]'); if (lk) lk.value = c.attributes.LUCK||0; updateDerived(p, c); }
+  if (p) { const hpI = p.querySelector('.curHp'); if (hpI) hpI.value = c.cur.hp; const mpI = p.querySelector('.curMp'); if (mpI) mpI.value = c.cur.mp; const sanI = p.querySelector('.curSan'); if (sanI) sanI.value = c.cur.san; const lk = p.querySelector('input[data-attr="LUCK"]'); if (lk) lk.value = c.attributes.LUCK||0; updateDerived(p, c); updatePoints(p, c); }
   renderStatus();
 }
 document.getElementById('statusModal').addEventListener('click', (e) => {
@@ -2217,7 +2377,7 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第二十八版 v28）")
+    print("  CoC AI 跑团助手 已启动（第二十九版 v29）")
     print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
