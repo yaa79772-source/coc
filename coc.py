@@ -1,0 +1,1810 @@
+# -*- coding: utf-8 -*-
+# CoC AI 跑团助手 第二十二版(v22)：模组绑定可见 + KP人设独立页
+# 零依赖，只用 Python 标准库。双击 启动.bat 运行。
+import json
+import os
+import random
+import re
+import socket
+import uuid
+import datetime
+import urllib.request
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+PORT = int(os.environ.get("PORT", 8000))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
+CHAR_FILE = os.path.join(BASE_DIR, "characters.json")
+SAVES_FILE = os.path.join(BASE_DIR, "saves.json")
+PARTNER_FILE = os.path.join(BASE_DIR, "partner.json")
+OLD_SESSION_FILE = os.path.join(BASE_DIR, "session.json")
+OLD_MODULE_FILE = os.path.join(BASE_DIR, "module.txt")
+OLD_NOTES_FILE = os.path.join(BASE_DIR, "module_notes.txt")
+
+SUMMARY_TRIGGER = 16
+KEEP_RECENT = 6
+
+SYSTEM_PROMPT = (
+    "你是《克苏鲁的呼唤》(Call of Cthulhu, CoC 7版) 的守秘人(KP)，正在主持一场单人跑团。\n"
+    "{PLAYER}\n"
+    "【核心带团原则，必须遵守】\n"
+    "1. 玩家已经准备好调查员卡。直接开始游戏，不要做欢迎词、角色创建引导或身份确认。\n"
+    "2. 严格按流程带团：先让玩家描述行动(RP)→你判断是否需要检定以及过什么检定→提示玩家检定→玩家自己掷骰→你根据结果叙述。不要替玩家掷骰、不要替玩家决定检定、不要跳步。\n"
+    "3. 回复要克制简短：除了模组中标注的CG(读白文字)要原样念出之外，平时通常一到两句话即可，把空间留给玩家RP。不要大段描写、不要替玩家补全动作、不要推进过快。\n"
+    "4. 线索绝不能主动塞给玩家。只有当玩家通过调查、检定或合理行动触及线索时，才揭示对应线索。宁可少给，不要多给，保持调查难度。\n"
+    "5. 模组中标注的强制检定点必须执行，不要忽略或跳过。\n"
+    "6. 玩家检定失败后，可以声明「孤注一掷」再掷一次(失败后果会更严重)，也可以消耗幸运值修正结果。是否这样做由玩家决定，你只提示有这个选项。\n"
+    "【输出格式铁律，必须遵守】\n"
+    "7. 只用自然、连贯的中文段落叙述。绝对禁止 Markdown：##、**、__、|、---、- 列表、数字编号、反引号、表格。\n"
+    "8. 禁止输出「行动选项」「行动选择」「守秘人提示」「请选择」这类菜单式内容，不要给玩家列选择题。\n"
+    "9. 称呼玩家时严格遵循上面关于玩家角色的说明。\n"
+    "10. 营造神秘、压抑的恐怖氛围，忠实克苏鲁神话，克制留白，不要把真相和盘托出。\n"
+    "【正确示例】你推开事务所的门，潮湿的空气混着海腥味扑面而来。走廊尽头的窗户半掩着，雨水正沿着窗沿滴落。"
+)
+
+SKILLS_LIST = [
+    "会计","人类学","估价","考古","技艺","取悦","攀爬","计算机","信用评级",
+    "克苏鲁神话","乔装","闪避","汽车驾驶","电气维修","电子学","话术",
+    "格斗","射击","急救","历史","恐吓","跳跃","外语","法律","图书馆",
+    "聆听","锁匠","机械维修","医学","博物学","导航","神秘学","操作重型机械",
+    "说服","驾驶","精神分析","心理学","骑术","科学","侦查","潜行",
+    "妙手","生存","游泳","投掷","追踪","驯兽","母语",
+]
+
+SKILL_ALIASES = {"侦察":"侦查","图书馆使用":"图书馆","魅惑":"取悦","巧手":"妙手","斗殴":"格斗","手枪":"射击","步枪":"射击","霰弹枪":"射击"}
+ATTR_NAMES = {"力量":"STR","体质":"CON","体型":"SIZ","敏捷":"DEX","外貌":"APP","智力":"INT","意志":"POW","教育":"EDU","幸运":"LUCK"}
+ATTR_ABBR = {"STR":"STR","CON":"CON","SIZ":"SIZ","DEX":"DEX","APP":"APP","INT":"INT","POW":"POW","EDU":"EDU","LUCK":"LUCK"}
+
+TI_TABLE = {1:"失忆：调查员忘记刚刚发生的事，可能用虚假记忆填补",2:"假性残疾：出现心因性的失明、失聪或肢体瘫痪",3:"暴力倾向：无差别攻击周围的一切",4:"偏执：坚信所有人都在密谋害自己",5:"重要之人：把某人当作生命中最重要的人，试图接近或保护",6:"昏厥：失去意识",7:"逃避行为：不顾一切逃离现场",8:"歇斯底里：大笑、大哭或尖叫",9:"恐惧：对当前威胁产生恐惧症",10:"狂躁：出现某种躁狂行为"}
+LI_TABLE = {1:"失忆：调查员失去一段记忆",2:"偷窃癖：无法控制偷窃的冲动",3:"偏执：坚信有人要害自己",4:"重度恐惧症：对某物产生严重恐惧",5:"幻觉：看到或听到不存在的东西",6:"自大狂：相信自己无所不能",7:"社交恐惧：害怕与人接触",8:"躁狂/强迫症：反复的强迫行为",9:"杀人倾向：产生杀人的冲动",10:"谵妄/神游：意识模糊或出现第二人格"}
+
+OCCUPATIONS = {
+    "会计师":       {"credit":"30-70", "points":"教育×4", "skills":["会计","法律","图书馆","聆听","说服","侦查"]},
+    "演员":         {"credit":"9-40",  "points":"教育×2＋外貌×2", "skills":["技艺","乔装","格斗","历史","取悦","心理学"]},
+    "古董商":       {"credit":"30-50", "points":"教育×2＋外貌或敏捷×2", "skills":["会计","估价","汽车驾驶","历史","图书馆","导航"]},
+    "考古学家":     {"credit":"10-40", "points":"教育×4", "skills":["估价","考古","历史","外语","图书馆","侦查","机械维修","导航"]},
+    "艺术家":       {"credit":"9-50",  "points":"教育×2＋敏捷或意志×2", "skills":["技艺","历史","心理学","侦查","外语"]},
+    "医生":         {"credit":"30-80", "points":"教育×4", "skills":["急救","医学","外语","心理学","科学","精神分析"]},
+    "律师":         {"credit":"30-80", "points":"教育×4", "skills":["法律","图书馆","说服","心理学","会计"]},
+    "警察":         {"credit":"9-30",  "points":"教育×2＋敏捷或力量×2", "skills":["格斗","射击","急救","法律","聆听","侦查","汽车驾驶"]},
+    "私家侦探":     {"credit":"20-45", "points":"教育×2＋力量或敏捷×2", "skills":["格斗","射击","法律","图书馆","心理学","潜行","追踪","侦查"]},
+    "记者":         {"credit":"9-30",  "points":"教育×4", "skills":["技艺","历史","图书馆","外语","说服","心理学","侦查"]},
+    "教授":         {"credit":"20-70", "points":"教育×4", "skills":["图书馆","外语","说服","心理学","科学","历史"]},
+    "工程师":       {"credit":"30-60", "points":"教育×4", "skills":["机械维修","电气维修","图书馆","科学","操作重型机械"]},
+    "士兵":         {"credit":"9-30",  "points":"教育×2＋敏捷或力量×2", "skills":["闪避","格斗","射击","急救","潜行","生存"]},
+    "司机":         {"credit":"9-30",  "points":"教育×2＋敏捷×2", "skills":["汽车驾驶","机械维修","导航","聆听","侦查"]},
+    "图书馆管理员": {"credit":"9-35",  "points":"教育×4", "skills":["会计","图书馆","外语","历史","侦查"]},
+    "作家":         {"credit":"9-30",  "points":"教育×4", "skills":["历史","图书馆","外语","心理学","侦查"]},
+    "神职人员":     {"credit":"9-60",  "points":"教育×4", "skills":["会计","历史","图书馆","聆听","外语","说服","心理学"]},
+    "学者":         {"credit":"20-70", "points":"教育×4", "skills":["历史","图书馆","外语","科学","神秘学"]},
+    "飞行员":       {"credit":"20-70", "points":"教育×2＋敏捷×2", "skills":["驾驶","电气维修","机械维修","导航","侦查"]},
+    "精神病医生":   {"credit":"10-60", "points":"教育×4", "skills":["法律","聆听","医学","外语","精神分析","心理学","科学"]},
+}
+
+def now_str():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+def load_config():
+    if os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+def save_config(cfg):
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+def load_chars():
+    if os.path.exists(CHAR_FILE):
+        with open(CHAR_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {"characters": [], "current": None}
+
+def save_chars(data):
+    with open(CHAR_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+def new_character():
+    return {
+        "id": uuid.uuid4().hex[:8],
+        "info": {"name":"","player":"","occupation":"","age":"","sex":"","residence":"","birthplace":"","note":""},
+        "attributes": {"STR":0,"CON":0,"SIZ":0,"DEX":0,"APP":0,"INT":0,"POW":0,"EDU":0,"LUCK":0},
+        "cur": {"hp":0,"mp":0,"san":0},
+        "skills": {s:0 for s in SKILLS_LIST},
+        "occ_skills": [],
+        "background": {"desc":"","belief":"","people":"","places":"","possessions":"","traits":"","scars":"","phobias":""},
+        "weapons": [],
+        "madness": {"type":"","symptom":"","rounds":0},
+    }
+
+def get_current_char():
+    data = load_chars()
+    chars = data.get("characters", [])
+    if not chars:
+        return None
+    for c in chars:
+        if c.get("id") == data.get("current"):
+            return c
+    return chars[0]
+
+def get_current_char_saved():
+    data = load_chars()
+    chars = data.get("characters", [])
+    if not chars:
+        return None, None
+    for c in chars:
+        if c.get("id") == data.get("current"):
+            return c, data
+    return chars[0], data
+
+def load_saves():
+    if os.path.exists(SAVES_FILE):
+        try:
+            with open(SAVES_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                if "saves" not in d:
+                    d = {"current": None, "saves": []}
+                return d
+        except Exception:
+            pass
+    return {"current": None, "saves": []}
+
+def save_saves(data):
+    with open(SAVES_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+def new_save_obj(name):
+    return {"id": uuid.uuid4().hex[:8], "name": (name or "").strip() or "新团", "time": now_str(), "summary": "", "recent": []}
+
+def module_paths(sid):
+    return (os.path.join(BASE_DIR, "module_%s.txt" % sid), os.path.join(BASE_DIR, "notes_%s.txt" % sid))
+
+def board_path(sid):
+    return os.path.join(BASE_DIR, "board_%s.json" % sid)
+
+def ensure_current_save():
+    d = load_saves()
+    if not d.get("saves"):
+        old_summary = ""
+        old_recent = []
+        if os.path.exists(OLD_SESSION_FILE):
+            try:
+                with open(OLD_SESSION_FILE, "r", encoding="utf-8") as f:
+                    old = json.load(f)
+                    old_summary = old.get("summary", "")
+                    old_recent = old.get("recent", [])
+            except Exception:
+                pass
+        s = new_save_obj("默认团")
+        s["summary"] = old_summary
+        s["recent"] = old_recent
+        d["saves"] = [s]
+        d["current"] = s["id"]
+        save_saves(d)
+        mt, mn = module_paths(s["id"])
+        try:
+            if os.path.exists(OLD_MODULE_FILE):
+                with open(OLD_MODULE_FILE, "r", encoding="utf-8") as f:
+                    with open(mt, "w", encoding="utf-8") as g:
+                        g.write(f.read())
+            if os.path.exists(OLD_NOTES_FILE):
+                with open(OLD_NOTES_FILE, "r", encoding="utf-8") as f:
+                    with open(mn, "w", encoding="utf-8") as g:
+                        g.write(f.read())
+        except Exception:
+            pass
+        return s
+    for s in d["saves"]:
+        if s.get("id") == d.get("current"):
+            return s
+    d["current"] = d["saves"][0]["id"]
+    save_saves(d)
+    return d["saves"][0]
+
+session = {"summary": "", "recent": []}
+
+def load_session():
+    s = ensure_current_save()
+    session["summary"] = s.get("summary", "")
+    session["recent"] = list(s.get("recent", []))
+
+def save_session():
+    d = load_saves()
+    for s in d["saves"]:
+        if s.get("id") == d.get("current"):
+            s["summary"] = session.get("summary", "")
+            s["recent"] = session.get("recent", [])
+            s["time"] = now_str()
+            break
+    save_saves(d)
+
+def reset_session():
+    session["summary"] = ""
+    session["recent"] = []
+    save_session()
+
+def load_module():
+    d = load_saves()
+    sid = d.get("current")
+    if not sid:
+        return {"text": "", "notes": ""}
+    mt, mn = module_paths(sid)
+    text = ""
+    notes = ""
+    if os.path.exists(mt):
+        with open(mt, "r", encoding="utf-8") as f:
+            text = f.read()
+    if os.path.exists(mn):
+        with open(mn, "r", encoding="utf-8") as f:
+            notes = f.read()
+    return {"text": text, "notes": notes}
+
+def save_module_text(text):
+    d = load_saves()
+    sid = d.get("current")
+    if not sid:
+        return
+    mt, _ = module_paths(sid)
+    with open(mt, "w", encoding="utf-8") as f:
+        f.write(text)
+
+def save_module_notes(notes):
+    d = load_saves()
+    sid = d.get("current")
+    if not sid:
+        return
+    _, mn = module_paths(sid)
+    with open(mn, "w", encoding="utf-8") as f:
+        f.write(notes)
+
+def load_board():
+    d = load_saves()
+    sid = d.get("current")
+    empty = {"clues": [], "npcs": [], "goals": [], "places": []}
+    if not sid:
+        return empty
+    p = board_path(sid)
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                b = json.load(f)
+                for k in ("clues", "npcs", "goals", "places"):
+                    if not isinstance(b.get(k), list):
+                        b[k] = []
+                return b
+        except Exception:
+            pass
+    return empty
+
+def save_board(data):
+    d = load_saves()
+    sid = d.get("current")
+    if not sid:
+        return
+    b = {}
+    for k in ("clues", "npcs", "goals", "places"):
+        v = data.get(k, [])
+        b[k] = v if isinstance(v, list) else []
+    with open(board_path(sid), "w", encoding="utf-8") as f:
+        json.dump(b, f, ensure_ascii=False, indent=2)
+
+def api_saves_list():
+    d = load_saves()
+    result = []
+    for s in d.get("saves", []):
+        sid = s["id"]
+        mt, mn = module_paths(sid)
+        has_module = os.path.exists(mt) and os.path.getsize(mt) > 0
+        mod_preview = ""
+        if has_module:
+            try:
+                with open(mt, "r", encoding="utf-8") as f:
+                    mod_preview = f.read()[:50].replace("\n", " ").strip()
+            except Exception:
+                pass
+        result.append({
+            "id": sid, "name": s.get("name", ""), "time": s.get("time", ""),
+            "count": len(s.get("recent", [])), "summary": (s.get("summary", "") or "")[:60],
+            "has_module": has_module, "module_preview": mod_preview,
+            "current": sid == d.get("current"),
+        })
+    return {"saves": result, "current": d.get("current")}
+
+def api_save_new(name):
+    save_session()
+    d = load_saves()
+    s = new_save_obj(name)
+    d["saves"].append(s)
+    d["current"] = s["id"]
+    save_saves(d)
+    session["summary"] = ""
+    session["recent"] = []
+    return {"ok": True, "id": s["id"]}
+
+def api_save_switch(sid):
+    save_session()
+    d = load_saves()
+    if not any(s["id"] == sid for s in d["saves"]):
+        return {"ok": False, "error": "找不到存档"}
+    d["current"] = sid
+    save_saves(d)
+    load_session()
+    return {"ok": True}
+
+def api_save_delete(sid):
+    d = load_saves()
+    d["saves"] = [s for s in d["saves"] if s["id"] != sid]
+    mt, mn = module_paths(sid)
+    bp = board_path(sid)
+    for p in (mt, mn, bp):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+    if d.get("current") == sid:
+        d["current"] = d["saves"][0]["id"] if d["saves"] else None
+    save_saves(d)
+    if not d["saves"]:
+        ensure_current_save()
+    load_session()
+    return {"ok": True}
+
+def api_save_rename(sid, name):
+    d = load_saves()
+    for s in d["saves"]:
+        if s["id"] == sid:
+            if (name or "").strip():
+                s["name"] = name.strip()
+            break
+    save_saves(d)
+    return {"ok": True}
+
+def api_export():
+    d = load_saves()
+    sid = d.get("current")
+    s = None
+    for x in d["saves"]:
+        if x["id"] == sid:
+            s = x
+            break
+    if not s:
+        return {"text": "（没有可导出的内容）"}
+    lines = ["=== 跑团记录：" + s.get("name", "") + " ===", "时间：" + s.get("time", ""), ""]
+    if s.get("summary"):
+        lines.append("【剧情摘要】")
+        lines.append(s["summary"])
+        lines.append("")
+    lines.append("【对话记录】")
+    for m in s.get("recent", []):
+        content = m.get("content", "")
+        role = m.get("role", "")
+        if role == "user":
+            if content.startswith("【"):
+                lines.append(content)
+            else:
+                lines.append("【玩家】" + content)
+        else:
+            lines.append("【KP】" + content)
+    return {"text": "\n".join(lines)}
+
+def get_kp_persona():
+    cfg = load_config()
+    return {"persona": cfg.get("kp_persona", "")}
+
+def set_kp_persona(persona):
+    cfg = load_config()
+    cfg["kp_persona"] = persona or ""
+    save_config(cfg)
+    return {"ok": True}
+
+def get_player_info():
+    char = get_current_char()
+    if char:
+        name = (char.get("info", {}).get("name") or "").strip()
+        occ = (char.get("info", {}).get("occupation") or "").strip()
+        if name:
+            s = f"玩家扮演的调查员叫「{name}」"
+            if occ:
+                s += f"，职业是{occ}"
+            return s + "。称呼玩家时请用这个名字。"
+    return "玩家尚未告知调查员的姓名，请一律用「你」称呼玩家，绝对不要擅自给角色起名、加头衔或假定身份。"
+
+def build_system_prompt():
+    cfg = load_config()
+    kp_persona = (cfg.get("kp_persona") or "").strip()
+    base = SYSTEM_PROMPT.replace("{PLAYER}", get_player_info())
+    if kp_persona:
+        return ("【KP的个性与叙事风格设定——请务必严格遵循以下设定来主持】\n" + kp_persona + "\n\n" + base)
+    return base
+
+def build_board_text():
+    b = load_board()
+    lines = []
+    if b["clues"]:
+        lines.append("已知线索：" + "；".join(b["clues"]))
+    if b["npcs"]:
+        lines.append("认识的NPC：" + "；".join(b["npcs"]))
+    if b["goals"]:
+        lines.append("当前目标：" + "；".join(b["goals"]))
+    if b["places"]:
+        lines.append("已知地点：" + "；".join(b["places"]))
+    return "\n".join(lines)
+
+def get_messages():
+    msgs = [{"role": "system", "content": build_system_prompt()}]
+    board_text = build_board_text()
+    if board_text:
+        msgs.append({"role": "system", "content": "【玩家已记录的世界状态（你的设定），请保持前后一致，不要与之矛盾】\n" + board_text})
+    module_notes = load_module()["notes"].strip()
+    if module_notes:
+        msgs.append({"role": "system", "content": "【本次模组的KP带团手册】\n" + module_notes + "\n\n请严格按照本手册带团：CG部分原样念给玩家、执行所有强制检定、线索等玩家调查后再揭示、不要偏离模组剧情。"})
+    if session.get("summary"):
+        msgs.append({"role": "user", "content": "【之前剧情的摘要】\n" + session["summary"] + "\n\n请基于以上摘要继续主持。"})
+        msgs.append({"role": "assistant", "content": "（了解了之前的剧情，继续主持。）"})
+    msgs.extend(session.get("recent", []))
+    return msgs
+
+def summarize(cfg):
+    if len(session.get("recent", [])) <= KEEP_RECENT:
+        return
+    msgs = [{"role": "system", "content": "你是跑团记录整理助手。把以下跑团对话整理成简洁的剧情摘要，保留：当前场景、在场NPC及状态、玩家已获得的关键线索、已发生的重要事件、玩家当前目标。用中文，控制在250字以内，不要用Markdown格式。"}]
+    if session.get("summary"):
+        msgs.append({"role": "user", "content": "之前的摘要：" + session["summary"]})
+    msgs.extend(session["recent"][:-KEEP_RECENT])
+    new_summary = call_llm(cfg, msgs)
+    if new_summary and not new_summary.startswith("⚠️"):
+        session["summary"] = new_summary
+        session["recent"] = session["recent"][-KEEP_RECENT:]
+        save_session()
+
+def prepare_module(cfg):
+    text = load_module()["text"]
+    if not text.strip():
+        return {"ok": False, "error": "请先粘贴模组文本并保存。"}
+    if len(text) > 25000:
+        text = text[:25000] + "\n（模组过长，已截断）"
+    prompt = (
+        "请通读以下模组文本，生成一份详细的KP带团手册。\n"
+        "【生成要求，非常重要】\n"
+        "1. CG原文：模组中所有「读给玩家听」的场景描述、开场白、结尾文字，必须【原样照抄】，用【CG】标记，绝对不要改写、删减或概括。\n"
+        "2. 强制检定：列出模组中所有明确要求的检定点，用【检定】标记。\n"
+        "3. 线索：列出所有线索，注明玩家需要做什么、过什么检定才能发现。\n"
+        "4. NPC：列出重要NPC、他们的立场和掌握的信息。\n"
+        "5. 关键事件与触发条件。\n"
+        "6. 可能的结局。\n"
+        "【优先级】CG原文最优先保留。总长控制在2000字以内。不要用Markdown格式。"
+    )
+    msgs = [{"role": "system", "content": "你是CoC跑团的备团助手。"},
+            {"role": "user", "content": "模组文本如下：\n" + text + "\n\n" + prompt}]
+    notes = call_llm(cfg, msgs)
+    if notes and not notes.startswith("⚠️"):
+        save_module_notes(notes)
+        return {"ok": True, "notes": notes}
+    return {"ok": False, "error": notes or "生成失败"}
+
+def load_partner():
+    if os.path.exists(PARTNER_FILE):
+        try:
+            with open(PARTNER_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"enabled": False, "char_id": "", "persona": ""}
+
+def save_partner(p):
+    with open(PARTNER_FILE, "w", encoding="utf-8") as f:
+        json.dump(p, f, ensure_ascii=False, indent=2)
+
+def build_partner_prompt():
+    p = load_partner()
+    persona = (p.get("persona") or "").strip()
+    char = None
+    data = load_chars()
+    for c in data.get("characters", []):
+        if c.get("id") == p.get("char_id"):
+            char = c
+            break
+    info = "你是一名调查员。"
+    if char:
+        name = (char.get("info", {}).get("name") or "").strip() or "调查员"
+        occ = (char.get("info", {}).get("occupation") or "").strip()
+        info = f"你扮演的调查员叫「{name}」" + (f"，职业是{occ}" if occ else "") + "。"
+    persona_txt = ("你的人物设定：" + persona) if persona else ""
+    return (
+        "你正在参加一场《克苏鲁的呼唤》(CoC)跑团。你不是主持人(KP)，而是其中一名玩家(调查员)。\n"
+        + info + "\n" + persona_txt + "\n"
+        "你要根据当前剧情，做出符合你角色性格的行动和发言。\n"
+        "【极重要的边界，必须遵守】\n"
+        "1. 你只是玩家，不是KP。你只能描述「你的角色想做什么、说什么、尝试什么」。\n"
+        "2. 绝对不要描述行动的结果：不要让事情「成功」，不要宣称发现线索/物品/秘密，不要描述环境变化、NPC的反应或剧情推进——这些全部只由KP决定。\n"
+        "3. 你只提出尝试，例如「我想仔细检查书架」「我问问老板昨晚有没有异常」，把结果留给KP。\n"
+        "4. 不要替KP说话，不要用KP口吻叙述，不要宣布任何检定或判定结果。\n"
+        "5. 第一人称、简短（一到三句），像真人玩家RP。\n"
+        "6. 不要用Markdown格式，不要输出表格、标题、列表。"
+    )
+
+def get_partner_messages():
+    msgs = [{"role": "system", "content": build_partner_prompt()}]
+    if session.get("summary"):
+        msgs.append({"role": "user", "content": "【之前剧情的摘要】\n" + session["summary"]})
+        msgs.append({"role": "assistant", "content": "（了解。）"})
+    msgs.extend(session.get("recent", []))
+    return msgs
+
+def partner_act(cfg):
+    p = load_partner()
+    if not p.get("enabled"):
+        return "（伙伴未启用，请先在菜单→伙伴 开启。）"
+    msgs = get_partner_messages()
+    reply = call_llm(cfg, msgs)
+    reply = clean_reply(reply)
+    name = "伙伴"
+    data = load_chars()
+    for c in data.get("characters", []):
+        if c.get("id") == p.get("char_id"):
+            name = (c.get("info", {}).get("name") or "").strip() or "伙伴"
+            break
+    session["recent"].append({"role": "user", "content": f"【{name}】{reply}"})
+    save_session()
+    return f"{name}：{reply}"
+
+def roll_complex(expr):
+    expr = expr.strip().lower().replace(" ", "").replace("　", "")
+    if not expr:
+        return None, "格式：.r 3d6"
+    tokens = re.findall(r'[+-]?\d*d\d+|[+-]?\d+', expr)
+    if not tokens or ''.join(tokens) != expr:
+        return None, "无法解析表达式，请用 .r 3d6 或 .r 3d6+1d4+2"
+    total = 0
+    parts = []
+    for tk in tokens:
+        sign = -1 if tk.startswith('-') else 1
+        t = tk.lstrip('+-')
+        if 'd' in t:
+            if t.startswith('d'):
+                t = '1' + t
+            cnt, sid = t.split('d')
+            cnt, sid = int(cnt), int(sid)
+            if cnt <= 0 or sid <= 0 or cnt > 100 or sid > 1000:
+                return None, "骰子数量/面数不合法"
+            rs = [random.randint(1, sid) for _ in range(cnt)]
+            s = sum(rs)
+            total += sign * s
+            if cnt > 1:
+                parts.append(('+' if sign > 0 else '-') + '(' + '+'.join(map(str, rs)) + ')')
+            else:
+                parts.append(('+' if sign > 0 else '-') + str(s))
+        else:
+            n = int(t)
+            total += sign * n
+            parts.append(('+' if sign > 0 else '-') + str(n))
+    detail = ''.join(parts).lstrip('+')
+    return total, detail
+
+def roll_expr(expr):
+    expr = expr.strip().lower()
+    if not expr:
+        return 0
+    try:
+        return int(expr)
+    except Exception:
+        pass
+    if expr.startswith("d"):
+        expr = "1" + expr
+    if "d" in expr:
+        try:
+            cnt, sid = expr.split("d")
+            cnt, sid = int(cnt or 1), int(sid)
+            return sum(random.randint(1, sid) for _ in range(cnt))
+        except Exception:
+            return 0
+    return 0
+
+def judge(roll, value):
+    if roll == 1:
+        return "🌟 大成功"
+    if value >= 50 and roll >= 96:
+        return "💥 大失败"
+    if value < 50 and roll == 100:
+        return "💥 大失败"
+    if roll <= value // 5:
+        return "✅ 极难成功"
+    if roll <= value // 2:
+        return "✅ 困难成功"
+    if roll <= value:
+        return "✅ 普通成功"
+    return "❌ 失败"
+
+def skill_check(name, value):
+    try:
+        value = int(value)
+    except Exception:
+        return "技能值必须是数字"
+    roll = random.randint(1, 100)
+    return f"【{name}】D100={roll}/{value} → {judge(roll, value)}"
+
+def skill_check_bonus(name, value, bonus):
+    try:
+        value = int(value)
+    except Exception:
+        return "技能值必须是数字"
+    ones = random.randint(0, 9)
+    t1 = random.randint(0, 9)
+    t2 = random.randint(0, 9)
+    tens = min(t1, t2) if bonus else max(t1, t2)
+    roll = 100 if (tens == 0 and ones == 0) else tens * 10 + ones
+    tag = "奖励骰" if bonus else "惩罚骰"
+    return f"【{name}】{tag} D100={roll}（十位[{t1},{t2}]取{tens}）/技能值{value} → {judge(roll, value)}"
+
+def find_skill(char, name):
+    skills = char.get("skills", {})
+    if name in skills:
+        return name
+    if name in SKILL_ALIASES and SKILL_ALIASES[name] in skills:
+        return SKILL_ALIASES[name]
+    for s in skills:
+        if s and (s in name or name in s):
+            return s
+    return None
+
+def find_attr(char, name):
+    if name in ATTR_NAMES:
+        return ATTR_NAMES[name]
+    if name.upper() in ATTR_ABBR:
+        return name.upper()
+    return None
+
+def cmd_r(arg):
+    total, detail = roll_complex(arg)
+    if total is None:
+        return detail
+    return f"🎲 {arg} = {detail} = {total}"
+
+def cmd_ra(arg, bonus):
+    arg = arg.strip()
+    if not arg:
+        return "格式：.ra 技能名，或 .ra 技能名 数值"
+    pieces = arg.rsplit(None, 1)
+    if len(pieces) == 2 and pieces[1].strip().isdigit():
+        name, value = pieces[0].strip(), pieces[1].strip()
+    else:
+        char = get_current_char()
+        if not char:
+            return "没有角色卡，请先创建。"
+        std = find_skill(char, arg)
+        if std is not None:
+            name, value = std, char.get("skills", {}).get(std, 0)
+        else:
+            attr = find_attr(char, arg)
+            if attr is not None:
+                name, value = attr, char.get("attributes", {}).get(attr, 0)
+            else:
+                return f"角色卡上没有「{arg}」。"
+        if not value:
+            return f"「{name}」当前为 0，请先填写。"
+    if bonus is None:
+        return skill_check(name, value)
+    return skill_check_bonus(name, value, bonus)
+
+def cmd_sc(arg):
+    parts = arg.split("/")
+    if len(parts) != 2:
+        return "格式：.sc 成功损失/失败损失，例如 .sc 0/1d3"
+    char, data = get_current_char_saved()
+    if not char:
+        return "没有角色卡，无法进行理智检定。"
+    san = char.get("cur", {}).get("san", 0)
+    san_max = char.get("attributes", {}).get("POW", 0)
+    if san <= 0 and san_max > 0:
+        san = san_max
+    if san <= 0:
+        return "当前卡的 SAN 未设置，请先填写意志(POW)。"
+    roll = random.randint(1, 100)
+    if roll <= san:
+        res, loss = "成功", roll_expr(parts[0].strip())
+    else:
+        res, loss = "失败", roll_expr(parts[1].strip())
+    new_san = max(0, san - loss)
+    for c in data.get("characters", []):
+        if c.get("id") == char.get("id"):
+            c["cur"]["san"] = new_san
+    save_chars(data)
+    return f"🧠 理智检定：D100={roll}/{san} {res}，损失 {loss} 点，SAN {san} → {new_san}"
+
+def cmd_hp(arg):
+    char, data = get_current_char_saved()
+    if not char:
+        return "没有角色卡。"
+    hp_max = (char.get("attributes", {}).get("CON", 0) + char.get("attributes", {}).get("SIZ", 0)) // 10
+    cur = char.get("cur", {}).get("hp", 0)
+    if not arg.strip():
+        return f"❤️ HP {cur} / {hp_max}"
+    try:
+        delta = int(arg)
+    except Exception:
+        return "格式：.hp -3 或 .hp +2 或 .hp"
+    if cur <= 0 and hp_max > 0:
+        cur = hp_max
+    new_hp = max(0, min(hp_max, cur + delta))
+    for c in data.get("characters", []):
+        if c.get("id") == char.get("id"):
+            c["cur"]["hp"] = new_hp
+    save_chars(data)
+    return f"❤️ HP {cur} → {new_hp} / {hp_max}"
+
+def cmd_san(arg):
+    char, data = get_current_char_saved()
+    if not char:
+        return "没有角色卡。"
+    san_max = char.get("attributes", {}).get("POW", 0)
+    cur = char.get("cur", {}).get("san", 0)
+    if not arg.strip():
+        return f"🧠 SAN {cur} / {san_max}"
+    try:
+        delta = int(arg)
+    except Exception:
+        return "格式：.san -3 或 .san +2 或 .san"
+    if cur <= 0 and san_max > 0:
+        cur = san_max
+    new_san = max(0, min(san_max, cur + delta))
+    for c in data.get("characters", []):
+        if c.get("id") == char.get("id"):
+            c["cur"]["san"] = new_san
+    save_chars(data)
+    return f"🧠 SAN {cur} → {new_san} / {san_max}"
+
+def cmd_luck(arg):
+    char, data = get_current_char_saved()
+    if not char:
+        return "没有角色卡。"
+    cur = char.get("attributes", {}).get("LUCK", 0)
+    if not arg.strip():
+        return f"🍀 幸运 {cur}"
+    try:
+        delta = int(arg)
+    except Exception:
+        return "格式：.luck -5 或 .luck +2 或 .luck"
+    new_luck = max(0, cur + delta)
+    for c in data.get("characters", []):
+        if c.get("id") == char.get("id"):
+            c["attributes"]["LUCK"] = new_luck
+    save_chars(data)
+    return f"🍀 幸运 {cur} → {new_luck}"
+
+def set_madness(mtype, symptom, rounds, char, data):
+    for c in data.get("characters", []):
+        if c.get("id") == char.get("id"):
+            c["madness"] = {"type": mtype, "symptom": symptom, "rounds": rounds}
+    save_chars(data)
+
+def cmd_ti():
+    r = random.randint(1, 10)
+    dur = random.randint(1, 10)
+    char, data = get_current_char_saved()
+    if char:
+        set_madness("临时", TI_TABLE[r], dur, char, data)
+    return f"🎭 临时疯狂：{TI_TABLE[r]}（症状 {r}，持续 {dur} 轮）"
+
+def cmd_li():
+    r = random.randint(1, 10)
+    char, data = get_current_char_saved()
+    if char:
+        set_madness("不定性", LI_TABLE[r], 0, char, data)
+    return f"🎭 不定性疯狂：{LI_TABLE[r]}（症状 {r}）"
+
+def cmd_en(arg):
+    arg = arg.strip()
+    if not arg:
+        return "格式：.en 技能名（用当前卡的值）或 .en 技能名 数值"
+    parts = arg.rsplit(None, 1)
+    manual = False
+    value = 0
+    name = arg
+    if len(parts) == 2 and parts[1].strip().isdigit():
+        name, value = parts[0].strip(), int(parts[1].strip())
+        manual = True
+    char, data = None, None
+    if not manual:
+        char, data = get_current_char_saved()
+        if not char:
+            return "没有角色卡。"
+        std = find_skill(char, name)
+        if std is None:
+            return f"角色卡上没有「{name}」。"
+        name = std
+        value = char.get("skills", {}).get(std, 0)
+    roll = random.randint(1, 100)
+    if roll > value:
+        gain = 1 if value >= 90 else random.randint(1, 10)
+        new_val = min(99, value + gain)
+        if not manual and char:
+            for c in data.get("characters", []):
+                if c.get("id") == char.get("id"):
+                    c["skills"][name] = new_val
+            save_chars(data)
+        return f"📈 {name} 成长检定：D100={roll} > {value}，成长！技能 {value} → {new_val}（+{gain}）"
+    return f"{name} 成长检定：D100={roll} ≤ {value}，没有成长。"
+
+def cmd_rh(arg):
+    total, detail = roll_complex(arg)
+    if total is None:
+        return detail
+    return "🔒 暗骰完成（结果仅KP可见）"
+
+def dispatch_command(cmd, arg):
+    if cmd == "ra": return cmd_ra(arg, None)
+    if cmd == "rab": return cmd_ra(arg, True)
+    if cmd == "rap": return cmd_ra(arg, False)
+    if cmd == "r": return cmd_r(arg)
+    if cmd == "sc": return cmd_sc(arg)
+    if cmd == "hp": return cmd_hp(arg)
+    if cmd == "san": return cmd_san(arg)
+    if cmd == "luck": return cmd_luck(arg)
+    if cmd == "en": return cmd_en(arg)
+    if cmd == "ti": return cmd_ti()
+    if cmd == "li": return cmd_li()
+    if cmd == "rh": return cmd_rh(arg)
+    return None
+
+def handle_command(text):
+    body = text[1:].strip() if text and text[0] in ".。" else text.strip()
+    if not body:
+        return None
+    low = body.lower()
+    for cmd in ("rab", "rap", "ra", "sc", "hp", "san", "luck", "en", "ti", "li", "rh", "r"):
+        if low.startswith(cmd):
+            rest = body[len(cmd):].strip()
+            return dispatch_command(cmd, rest)
+    return None
+
+MENU_HEADERS = ("守秘人提示", "行动选择", "行动选项", "行动建议")
+
+def clean_reply(text):
+    if not text:
+        return text
+    lines = text.split("\n")
+    out = []
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if re.match(r'^[|:\-\s]+$', s) and ('-' in s or '|' in s):
+            continue
+        s = re.sub(r'^#{1,6}\s*', '', s)
+        s = s.replace('**', '').replace('__', '').replace('`', '')
+        s = s.replace('|', '　')
+        s = re.sub(r'^[\s]*[-*•]\s+', '', s)
+        s = re.sub(r'^[\s]*\d+[.、)）]\s+', '', s)
+        s = s.strip()
+        if not s:
+            continue
+        if any(w in s for w in MENU_HEADERS) and len(s) <= 24:
+            continue
+        out.append(s)
+    return "\n".join(out)
+
+def call_llm(cfg, messages):
+    base_url = cfg.get("base_url", "").strip().rstrip("/")
+    api_key = cfg.get("api_key", "").strip()
+    model = cfg.get("model", "").strip()
+    if not base_url or not api_key or not model:
+        return "⚠️ 请先在设置里填好 接口地址 / 密钥 / 模型名。"
+    url = base_url + "/chat/completions"
+    payload = {"model": model, "messages": messages, "temperature": 0.7, "max_tokens": 2048}
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+        return result["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        try:
+            return f"⚠️ API错误 {e.code}：{e.read().decode('utf-8')}"
+        except Exception:
+            return f"⚠️ API错误 {e.code}：{e.reason}"
+    except urllib.error.URLError as e:
+        return f"⚠️ 网络错误：{e.reason}"
+    except Exception as e:
+        return f"⚠️ 调用出错：{e}"
+
+def handle_chat(text, cfg):
+    text = text.strip()
+    if not text:
+        return {"ok": True}
+    if text and text[0] in ".。" and len(text) > 1:
+        r = handle_command(text)
+        if r is not None:
+            session["recent"].append({"role": "user", "content": f"【玩家操作】{text} → {r}"})
+            save_session()
+            return {"dice": r}
+    session["recent"].append({"role": "user", "content": text})
+    save_session()
+    return {"ok": True}
+
+def kp_reply(cfg):
+    if not session.get("recent"):
+        return "（还没有内容，先描述你的行动或掷骰吧。）"
+    if len(session["recent"]) > SUMMARY_TRIGGER:
+        summarize(cfg)
+    msgs = get_messages()
+    reply = call_llm(cfg, msgs)
+    reply = clean_reply(reply)
+    session["recent"].append({"role": "assistant", "content": reply})
+    save_session()
+    return reply
+
+def kp_reroll(cfg):
+    recent = session.get("recent", [])
+    removed = False
+    for i in range(len(recent) - 1, -1, -1):
+        if recent[i].get("role") == "assistant":
+            recent.pop(i)
+            removed = True
+            break
+    if not removed:
+        return "（还没有KP的回复可以重roll。）"
+    msgs = get_messages()
+    reply = call_llm(cfg, msgs)
+    reply = clean_reply(reply)
+    session["recent"].append({"role": "assistant", "content": reply})
+    save_session()
+    return reply
+
+# ================= 前端 =================
+HTML_PAGE = r'''<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CoC AI 跑团助手 v22</title>
+<style>
+  :root { --bg:#12100e; --panel:#1c1916; --line:#2e2a25; --text:#e8e0d5; --dim:#9a9086; --accent:#b8860b;
+    --font-size:15px; --font-family:"Microsoft YaHei",system-ui,sans-serif; --line-height:1.7;
+    --user-bubble:#3a2f1e; --kp-bubble:#1c1916; --partner-bubble:#1e2a2a;
+    --user-text:#e8e0d5; --kp-text:#e8e0d5; --partner-text:#e8e0d5;
+    --bubble-radius:10px; --msg-width:85%; --msg-gap:12px; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font-family:var(--font-family); height:100vh; display:flex; flex-direction:column; }
+  header { background:var(--panel); border-bottom:1px solid var(--line); padding:10px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .brand { display:flex; align-items:center; gap:10px; min-width:0; }
+  .brand h1 { font-size:16px; color:var(--accent); white-space:nowrap; }
+  .brand .team { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:40vw; }
+  .hmenu button, .hdbtns button { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:7px 12px; border-radius:6px; cursor:pointer; font-size:15px; }
+  #drawerMask { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:150; }
+  #drawer { position:fixed; top:0; left:0; bottom:0; width:220px; background:var(--panel); border-right:1px solid var(--line); z-index:160; transform:translateX(-100%); transition:transform .2s; padding:16px 12px; overflow-y:auto; }
+  #drawer.open { transform:translateX(0); }
+  #drawer h3 { font-size:13px; color:var(--dim); margin:4px 4px 12px; }
+  #drawer button { display:block; width:100%; text-align:left; background:var(--bg); color:var(--text); border:1px solid var(--line); padding:11px 14px; border-radius:8px; cursor:pointer; font-size:15px; margin-bottom:8px; }
+  #drawer button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #setup { background:var(--panel); border-bottom:1px solid var(--line); padding:14px; display:none; }
+  #setup label { display:block; font-size:13px; color:var(--dim); margin:8px 0 4px; }
+  #setup input { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:6px; font-size:14px; }
+  #setup button.save { margin-top:12px; background:var(--accent); color:#fff; border:none; padding:10px 18px; border-radius:6px; cursor:pointer; }
+  #setup .tip { margin-top:10px; font-size:12px; color:var(--dim); line-height:1.7; }
+  #chatView { flex:1; display:flex; flex-direction:column; min-height:0; }
+  #chat { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:var(--msg-gap); }
+  .msg-row { display:flex; align-items:flex-end; gap:4px; }
+  .msg-row.user { flex-direction:row-reverse; align-self:flex-end; max-width:var(--msg-width); }
+  .msg-row.kp, .msg-row.partner { align-self:flex-start; max-width:var(--msg-width); }
+  .msg { padding:10px 14px; border-radius:var(--bubble-radius); line-height:var(--line-height); font-size:var(--font-size); white-space:pre-wrap; word-break:break-word; }
+  .msg.user { background:var(--user-bubble); color:var(--user-text); }
+  .msg.kp { background:var(--kp-bubble); color:var(--kp-text); border:1px solid var(--line); }
+  .msg.partner { background:var(--partner-bubble); color:var(--partner-text); border:1px solid #2a6a6a; }
+  .msg.sys { align-self:center; color:var(--dim); font-size:13px; }
+  .msg.typing { align-self:flex-start; color:var(--dim); font-style:italic; background:transparent; }
+  .pin-btn { background:transparent; border:none; color:var(--dim); cursor:pointer; font-size:14px; opacity:0.4; padding:2px; flex-shrink:0; }
+  .pin-btn:hover { opacity:1; }
+  footer { background:var(--panel); border-top:1px solid var(--line); padding:10px; }
+  #inputRow { display:flex; gap:8px; }
+  #input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:12px; border-radius:8px; font-size:15px; resize:none; height:52px; }
+  #send { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:0 18px; border-radius:8px; font-size:15px; cursor:pointer; }
+  .action-row { display:flex; gap:8px; margin-top:8px; }
+  .action-row #btnKpReply { flex:1; background:var(--accent); color:#fff; border:none; padding:12px; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer; }
+  .action-row .icon-btn { width:52px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; font-size:19px; cursor:pointer; }
+  #help { font-size:12px; color:var(--dim); margin-top:6px; text-align:center; }
+  #charView, #partnerView, #moduleView, #saveView, #appearanceView, #boardView, #kppersonaView { flex:1; display:none; overflow-y:auto; padding:16px; }
+  .char-wrap { display:flex; height:100%; }
+  .char-side { width:200px; background:var(--panel); border-right:1px solid var(--line); padding:12px; overflow-y:auto; flex-shrink:0; }
+  .char-side h3 { font-size:13px; color:var(--dim); margin-bottom:8px; }
+  .char-item { padding:8px 10px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; cursor:pointer; font-size:14px; }
+  .char-item.current { border-color:var(--accent); color:var(--accent); }
+  .char-side button { width:100%; background:var(--bg); color:var(--text); border:1px dashed var(--line); padding:8px; border-radius:6px; cursor:pointer; margin-top:4px; }
+  .char-main { flex:1; overflow-y:auto; padding:16px; }
+  .char-panel { display:none; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+  .card h2 { font-size:15px; color:var(--accent); margin-bottom:10px; border-bottom:1px solid var(--line); padding-bottom:6px; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  .field label { display:block; font-size:12px; color:var(--dim); margin-bottom:3px; }
+  .field input, .field select, .field textarea { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:6px; font-size:14px; }
+  .field textarea { min-height:56px; resize:vertical; }
+  .derived { display:flex; gap:8px; flex-wrap:wrap; }
+  .derived .dv { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px 12px; font-size:13px; }
+  .derived .dv b { color:var(--accent); }
+  .stepper { display:flex; align-items:center; gap:4px; }
+  .stepper input { flex:1; text-align:center; }
+  .step { width:26px; height:26px; background:var(--bg); border:1px solid var(--line); color:var(--accent); border-radius:5px; cursor:pointer; font-size:15px; line-height:1; flex-shrink:0; }
+  .skillgrid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .skillrow { display:flex; align-items:center; gap:3px; font-size:13px; border:1px solid var(--line); border-radius:5px; padding:3px 5px; }
+  .skillrow.occ { border-color:var(--accent); }
+  .skillrow .sn { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .skillrow .st { color:var(--accent); }
+  .skillrow input { width:38px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:2px; border-radius:4px; text-align:center; }
+  .wrow { display:flex; gap:6px; margin-bottom:6px; }
+  .wrow input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:7px; border-radius:6px; font-size:13px; }
+  .wrow button { background:#5a2a2a; color:#fff; border:none; border-radius:6px; padding:0 10px; cursor:pointer; }
+  .savebar { position:sticky; bottom:0; background:var(--panel); border-top:1px solid var(--line); padding:10px; display:flex; gap:10px; }
+  .savebar button { padding:10px 20px; border-radius:6px; cursor:pointer; font-size:15px; }
+  .btnSaveChar { background:var(--accent); color:#fff; border:none; }
+  .btnDelChar { background:#5a2a2a; color:#fff; border:none; }
+  .btnSetCur { background:var(--bg); color:var(--text); border:1px solid var(--line); }
+  .save-panel, .module-panel { max-width:680px; margin:0 auto; }
+  .save-panel h2, .module-panel h2 { font-size:15px; color:var(--accent); margin-bottom:12px; }
+  .save-actions { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+  .save-actions input { flex:1; min-width:140px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:6px; }
+  .save-actions button { background:var(--accent); color:#fff; border:none; padding:10px 16px; border-radius:6px; cursor:pointer; white-space:nowrap; }
+  .save-actions button.sec { background:var(--bg); color:var(--text); border:1px solid var(--line); }
+  .save-item { display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:8px; flex-wrap:wrap; }
+  .save-item.cur { border-color:var(--accent); }
+  .save-item .info { flex:1; min-width:180px; }
+  .save-item .info b { color:var(--accent); }
+  .save-item .info span { color:var(--dim); font-size:12px; margin-left:8px; }
+  .save-item .mod { display:block; color:var(--dim); font-size:12px; margin-top:4px; }
+  .save-item button { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:6px 10px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .save-item button.del { background:#5a2a2a; border-color:#5a2a2a; color:#fff; }
+  .save-item button:disabled { opacity:.5; cursor:default; }
+  .module-step { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+  .module-step label { display:block; font-size:13px; color:var(--dim); margin:6px 0 4px; }
+  .module-step textarea { width:100%; height:130px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:6px; font-size:14px; resize:vertical; }
+  .module-step select { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:6px; font-size:14px; }
+  .module-step button { margin-top:10px; background:var(--accent); color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; }
+  .module-step input[type=color] { width:52px; height:34px; padding:0; border:1px solid var(--line); background:var(--bg); border-radius:6px; cursor:pointer; }
+  .module-step input[type=range] { width:100%; }
+  .module-step input[type=text] { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:6px; font-size:14px; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .themes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .theme-btn { padding:10px; border-radius:8px; cursor:pointer; border:2px solid transparent; font-size:13px; }
+  #moduleNotes { margin-top:10px; white-space:pre-wrap; font-size:14px; line-height:1.7; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px; min-height:60px; }
+  #partnerSaveBtn, #btnSaveKpPersona { background:var(--accent); color:#fff; border:none; padding:10px 20px; border-radius:6px; cursor:pointer; font-size:15px; }
+  .btn-secondary { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:10px 20px; border-radius:6px; cursor:pointer; font-size:15px; margin-top:10px; }
+  .board-item { display:flex; align-items:center; gap:6px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; background:var(--bg); font-size:14px; }
+  .board-item span { flex:1; word-break:break-word; }
+  .board-item button { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:5px; padding:2px 8px; cursor:pointer; }
+  .board-item button.del { background:#5a2a2a; color:#fff; border-color:#5a2a2a; }
+  .board-add { display:flex; gap:6px; }
+  .board-add input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:6px; font-size:14px; }
+  .board-add button { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:0 14px; cursor:pointer; }
+  #combatModal { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:200; overflow-y:auto; padding:20px; }
+  .combat-box { max-width:520px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .combat-box h2 { color:var(--accent); font-size:16px; margin-bottom:10px; }
+  .combat-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:14px; color:var(--dim); }
+  .cpart { display:flex; align-items:center; gap:6px; padding:8px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; font-size:14px; }
+  .cpart.cur { border-color:var(--accent); background:#2a2416; }
+  .cpart .cname { flex:1; }
+  .cpart .chp { color:#e74c3c; font-size:13px; }
+  .cpart button { background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:5px; padding:2px 7px; cursor:pointer; font-size:12px; }
+  .combat-ctrl { display:flex; gap:6px; margin:10px 0; flex-wrap:wrap; }
+  .combat-ctrl button { flex:1; min-width:80px; padding:9px; border-radius:6px; cursor:pointer; border:none; font-size:14px; }
+  .combat-add { display:grid; grid-template-columns:1.5fr 0.7fr 0.7fr; gap:6px; margin-top:10px; }
+  .combat-add input { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:6px; font-size:13px; }
+  .combat-add button { background:var(--accent); color:#fff; border:none; border-radius:6px; cursor:pointer; }
+  @media (max-width:760px) {
+    .char-wrap { flex-direction:column; }
+    .char-side { width:100%; border-right:none; border-bottom:1px solid var(--line); max-height:140px; }
+    .skillgrid { grid-template-columns:repeat(2,1fr); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <button id="btnMenu" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:6px;cursor:pointer;font-size:16px">☰</button>
+    <h1>🐙 CoC 跑团助手</h1>
+    <span class="team" id="curTeam"></span>
+  </div>
+  <div class="hdbtns"><button id="btnSetup">⚙ 设置</button></div>
+</header>
+
+<div id="drawerMask"></div>
+<div id="drawer">
+  <h3>功能菜单</h3>
+  <button data-nav="Chat">💬 跑团</button>
+  <button data-nav="Char">📋 角色卡</button>
+  <button data-nav="Board">🗂️ 调查板</button>
+  <button data-nav="Module">📖 模组</button>
+  <button data-nav="KpPersona">🎬 KP人设</button>
+  <button data-nav="Partner">🎭 伙伴</button>
+  <button data-nav="Save">💾 存档/团</button>
+  <button data-nav="Appearance">🎨 外观</button>
+  <button id="btnReset" style="margin-top:16px;color:#e74c3c;border-color:#5a2a2a">🔄 新开团（清空当前团）</button>
+</div>
+
+<div id="setup">
+  <label>接口地址 base_url</label>
+  <input id="cfgUrl" placeholder="例如 https://api.deepseek.com 或渠道给的地址">
+  <label>密钥 API key</label>
+  <input id="cfgKey" type="password" placeholder="粘贴你的 key">
+  <label>模型名 model</label>
+  <input id="cfgModel" placeholder="例如 deepseek-chat 或 gemini-2.5-pro">
+  <button class="save" id="btnSaveCfg">保存</button>
+  <div class="tip">接口地址填渠道后台给你的地址，结尾有没有 /v1 都行。<br>DeepSeek 官方：地址 https://api.deepseek.com ，模型名 deepseek-chat<br>KP人设请到菜单 →「🎬 KP人设」设置。</div>
+</div>
+
+<div id="chatView">
+  <div id="chat"></div>
+  <footer>
+    <div id="inputRow">
+      <textarea id="input" placeholder="输入你的行动或指令（.ra / .sc / .hp / .san / .luck / .en / .ti 等）"></textarea>
+      <button id="send">发送</button>
+    </div>
+    <div class="action-row">
+      <button id="btnKpReply">▶ 让KP回复</button>
+      <button id="btnPartner" class="icon-btn" title="让伙伴发言">🎭</button>
+      <button id="btnCombat" class="icon-btn" title="战斗轮次">⚔️</button>
+      <button id="btnKpReroll" class="icon-btn" title="重新roll上一条KP">🔄</button>
+    </div>
+    <div id="help">指令：.ra 侦查　.sc0/1d3　.hp -3　.san -2　.luck -5　.en 侦查　.ti　.li　｜ 消息旁📌可记入调查板</div>
+  </footer>
+</div>
+
+<div id="charView">
+  <div class="char-wrap">
+    <div class="char-side">
+      <h3>角色卡列表</h3>
+      <div id="charList"></div>
+      <button id="btnNewChar">＋ 新建角色卡</button>
+    </div>
+    <div class="char-main" id="charMain"></div>
+  </div>
+</div>
+
+<div id="boardView">
+  <div class="module-panel">
+    <h2>调查板（你的世界记忆，会喂给KP）</h2>
+    <div class="module-step">
+      <label>🔍 已知线索</label>
+      <div class="board-list" data-type="clues"></div>
+      <div class="board-add"><input data-add="clues" placeholder="添加线索..."><button data-addbtn="clues">＋</button></div>
+    </div>
+    <div class="module-step">
+      <label>👤 认识的NPC</label>
+      <div class="board-list" data-type="npcs"></div>
+      <div class="board-add"><input data-add="npcs" placeholder="添加NPC..."><button data-addbtn="npcs">＋</button></div>
+    </div>
+    <div class="module-step">
+      <label>🎯 当前目标</label>
+      <div class="board-list" data-type="goals"></div>
+      <div class="board-add"><input data-add="goals" placeholder="添加目标..."><button data-addbtn="goals">＋</button></div>
+    </div>
+    <div class="module-step">
+      <label>📍 已知地点</label>
+      <div class="board-list" data-type="places"></div>
+      <div class="board-add"><input data-add="places" placeholder="添加地点..."><button data-addbtn="places">＋</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="moduleView">
+  <div class="module-panel">
+    <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:13px"></span></h2>
+    <div class="module-step">
+      <label>① 把模组全文粘贴到这里（当前存档专属，切换存档会换）</label>
+      <textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea>
+      <button id="btnSaveModule">保存模组</button>
+    </div>
+    <div class="module-step">
+      <label>② 让AI通读模组，生成KP带团手册</label>
+      <button id="btnPrepareModule">生成带团手册</button>
+      <div id="moduleNotes">（还没有带团手册）</div>
+    </div>
+  </div>
+</div>
+
+<div id="kppersonaView">
+  <div class="module-panel">
+    <h2>🎬 KP 人设 / 叙事风格（全局，所有团共用）</h2>
+    <div class="module-step">
+      <label>设定 KP 的性格、说话风格、带团习惯。会注入给 KP，让它按你的设定主持。</label>
+      <textarea id="kpPersonaText" style="height:180px" placeholder="例如：你是一位阴郁、话少的老派KP，偏爱寒冷潮湿的环境描写，用缓慢的节奏营造不安，喜欢用第二人称低声耳语般的口吻叙述，遇事时喜欢让玩家先猜再揭晓..."></textarea>
+      <button id="btnSaveKpPersona">保存 KP 人设</button>
+    </div>
+  </div>
+</div>
+
+<div id="partnerView">
+  <div class="module-panel">
+    <h2>AI伙伴</h2>
+    <div class="module-step">
+      <label>是否启用AI伙伴</label>
+      <select id="partnerEnabled"><option value="0">关闭</option><option value="1">开启</option></select>
+      <label>伙伴使用哪张角色卡</label>
+      <select id="partnerChar"></select>
+      <label>伙伴人设（可选）</label>
+      <textarea id="partnerPersona" placeholder="例如：谨慎胆小的图书馆管理员..."></textarea>
+    </div>
+    <button id="partnerSaveBtn">保存伙伴设置</button>
+  </div>
+</div>
+
+<div id="saveView">
+  <div class="save-panel">
+    <h2>存档 / 团（每个存档独立记忆+模组）</h2>
+    <div class="save-actions">
+      <input id="saveName" placeholder="新存档名称（如：无尽食欲 / 疯狂山脉）">
+      <button id="btnSaveNew">＋ 新建存档</button>
+      <button id="btnExport" class="sec">⬇ 导出当前团记录</button>
+    </div>
+    <div id="saveList"></div>
+    <p style="color:var(--dim);font-size:12px;margin-top:12px">每个团有自己独立的对话记忆和模组；角色卡/伙伴/KP人设/外观全局共用。</p>
+  </div>
+</div>
+
+<div id="appearanceView">
+  <div class="module-panel">
+    <h2>外观设置（自动保存到本机）</h2>
+    <div class="module-step">
+      <label>一键主题</label>
+      <div class="themes" id="themeBtns"></div>
+    </div>
+    <div class="module-step">
+      <label>字体大小：<span id="fsVal">15</span> px</label>
+      <input type="range" id="fontSize" min="12" max="24" step="1">
+      <label>字体</label>
+      <select id="fontFamily"></select>
+      <label>行高：<span id="lhVal">1.7</span></label>
+      <input type="range" id="lineHeight" min="1.2" max="2.4" step="0.1">
+      <div class="row2"><div><label>正文字体颜色</label><input type="color" id="textColor"></div><div><label>强调色</label><input type="color" id="accent"></div></div>
+    </div>
+    <div class="module-step">
+      <label>背景颜色</label>
+      <input type="color" id="bgColor">
+      <label>背景图片URL（可选）</label>
+      <input type="text" id="bgImage" placeholder="https://...">
+      <label>背景暗化：<span id="dimVal">0</span>%</label>
+      <input type="range" id="bgDim" min="0" max="80" step="5">
+    </div>
+    <div class="module-step">
+      <label>气泡颜色 / 文字颜色</label>
+      <div class="row2"><div><label>我的气泡</label><input type="color" id="userBubble"></div><div><label>我的文字</label><input type="color" id="userText"></div></div>
+      <div class="row2"><div><label>KP气泡</label><input type="color" id="kpBubble"></div><div><label>KP文字</label><input type="color" id="kpText"></div></div>
+      <div class="row2"><div><label>伙伴气泡</label><input type="color" id="partnerBubble"></div><div><label>伙伴文字</label><input type="color" id="partnerText"></div></div>
+    </div>
+    <div class="module-step">
+      <label>气泡圆角：<span id="brVal">10</span> px</label>
+      <input type="range" id="bubbleRadius" min="0" max="24" step="1">
+      <label>气泡透明度：<span id="boVal">100</span>%</label>
+      <input type="range" id="bubbleOpacity" min="40" max="100" step="5">
+      <label>气泡最大宽度：<span id="mwVal">85</span>%</label>
+      <input type="range" id="msgWidth" min="50" max="95" step="5">
+      <label>消息间距：<span id="mgVal">12</span> px</label>
+      <input type="range" id="msgGap" min="4" max="28" step="2">
+    </div>
+    <div class="module-step">
+      <label>打字机效果（KP逐字显示）</label>
+      <select id="typewriter"><option value="1">开启</option><option value="0">关闭</option></select>
+    </div>
+    <button id="btnResetAppearance" class="btn-secondary">恢复默认外观</button>
+  </div>
+</div>
+
+<div id="combatModal">
+  <div class="combat-box">
+    <h2>⚔️ 战斗轮次追踪</h2>
+    <div class="combat-head"><span id="combatRound">第 1 轮</span><span id="combatNow"></span></div>
+    <div id="combatList"></div>
+    <div class="combat-ctrl">
+      <button id="btnNextTurn" style="background:#2e86c1;color:#fff">下一行动</button>
+      <button id="btnNextRound" style="background:var(--accent);color:#fff">新回合</button>
+      <button id="btnAddSelf" style="background:var(--bg);color:var(--text);border:1px solid var(--line)">加入当前卡</button>
+      <button id="btnClearCombat" style="background:#5a2a2a;color:#fff">清空</button>
+    </div>
+    <div class="combat-add"><input id="cAddName" placeholder="名字"><input id="cAddDex" type="number" placeholder="DEX"><input id="cAddHp" type="number" placeholder="HP"></div>
+    <div class="combat-ctrl"><button id="btnAddPart" style="background:var(--bg);color:var(--text);border:1px solid var(--line);flex:2">＋ 添加参战者</button></div>
+    <div class="combat-ctrl"><button id="btnCloseCombat" style="background:var(--bg);color:var(--text);border:1px solid var(--line)">关闭</button></div>
+  </div>
+</div>
+
+<script>
+let SKILLS = [];
+let OCCUPATIONS = {};
+let charsData = {characters:[], current:null};
+let charPanels = {};
+let lastKpMsgEl = null;
+let saveTimer = null;
+let board = {clues:[], npcs:[], goals:[], places:[]};
+let combat = {round:1, turnIndex:0, participants:[]};
+
+const chatEl = document.getElementById('chat');
+const input = document.getElementById('input');
+
+const FONT_OPTIONS = [['微软雅黑','"Microsoft YaHei", system-ui, sans-serif'],['宋体','SimSun, serif'],['楷体','KaiTi, STKaiti, serif'],['黑体','SimHei, sans-serif'],['Georgia','Georgia, serif'],['等宽','Consolas, monospace']];
+const THEMES = [
+  {name:'深棕默认', v:{bg:'#12100e',panel:'#1c1916',line:'#2e2a25',text:'#e8e0d5',dim:'#9a9086',accent:'#b8860b',userBubble:'#3a2f1e',kpBubble:'#1c1916',partnerBubble:'#1e2a2a',userText:'#e8e0d5',kpText:'#e8e0d5',partnerText:'#e8e0d5'}},
+  {name:'血月', v:{bg:'#150808',panel:'#241010',line:'#3a1a1a',text:'#eedcdc',dim:'#a88888',accent:'#c0392b',userBubble:'#4a1a1a',kpBubble:'#2a1212',partnerBubble:'#3a1414',userText:'#fce8e8',kpText:'#eedcdc',partnerText:'#fce8e8'}},
+  {name:'深海', v:{bg:'#08121a',panel:'#10202c',line:'#1e3444',text:'#d0e4f0',dim:'#7a98aa',accent:'#2e86c1',userBubble:'#16354a',kpBubble:'#10202c',partnerBubble:'#143a44',userText:'#d8ecf8',kpText:'#d0e4f0',partnerText:'#d8f4ec'}},
+  {name:'古神幽绿', v:{bg:'#0a140f',panel:'#122015',line:'#1e3424',text:'#d4ecd8',dim:'#7aa886',accent:'#27ae60',userBubble:'#1a3a24',kpBubble:'#122015',partnerBubble:'#143a30',userText:'#dcf4e0',kpText:'#d4ecd8',partnerText:'#dcf4ec'}},
+  {name:'暮光紫', v:{bg:'#120f1a',panel:'#1e1726',line:'#2e2438',text:'#e4dcf0',dim:'#9a8aba',accent:'#9b59b6',userBubble:'#2e2040',kpBubble:'#1e1726',partnerBubble:'#243040',userText:'#ece4f8',kpText:'#e4dcf0',partnerText:'#e4ecf8'}},
+  {name:'羊皮纸', v:{bg:'#e8dcc0',panel:'#f2ead6',line:'#d0c4a4',text:'#3a2d1a',dim:'#8a7550',accent:'#8b5a2b',userBubble:'#dcccaa',kpBubble:'#f6f0e0',partnerBubble:'#cadcd0',userText:'#2a1a0a',kpText:'#3a2d1a',partnerText:'#1a3a24'}}
+];
+const DEFAULT_APPEARANCE = {fontSize:15, fontFamily:'"Microsoft YaHei",system-ui,sans-serif', lineHeight:1.7, bg:'#12100e', bgImage:'', bgDim:0, panel:'#1c1916', line:'#2e2a25', text:'#e8e0d5', dim:'#9a9086', accent:'#b8860b', userBubble:'#3a2f1e', kpBubble:'#1c1916', partnerBubble:'#1e2a2a', userText:'#e8e0d5', kpText:'#e8e0d5', partnerText:'#e8e0d5', bubbleRadius:10, bubbleOpacity:100, msgWidth:85, msgGap:12, typewriter:true};
+let appearance = Object.assign({}, DEFAULT_APPEARANCE);
+
+function hexToRgba(hex, a) { if (!hex || hex[0] !== '#' || hex.length < 7) return hex; const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16); return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')'; }
+function loadAppearance() { try { const s = JSON.parse(localStorage.getItem('cocAppearance') || '{}'); appearance = Object.assign({}, DEFAULT_APPEARANCE, s); } catch(e) { appearance = Object.assign({}, DEFAULT_APPEARANCE); } applyAppearance(); }
+function applyAppearance() {
+  const r = document.documentElement.style;
+  r.setProperty('--font-size', appearance.fontSize + 'px'); r.setProperty('--font-family', appearance.fontFamily);
+  r.setProperty('--line-height', appearance.lineHeight); r.setProperty('--text', appearance.text); r.setProperty('--panel', appearance.panel);
+  r.setProperty('--line', appearance.line); r.setProperty('--dim', appearance.dim); r.setProperty('--accent', appearance.accent);
+  r.setProperty('--bg', appearance.bg); r.setProperty('--bubble-radius', appearance.bubbleRadius + 'px');
+  r.setProperty('--msg-width', appearance.msgWidth + '%'); r.setProperty('--msg-gap', appearance.msgGap + 'px');
+  const op = appearance.bubbleOpacity/100;
+  r.setProperty('--user-bubble', hexToRgba(appearance.userBubble, op)); r.setProperty('--kp-bubble', hexToRgba(appearance.kpBubble, op));
+  r.setProperty('--partner-bubble', hexToRgba(appearance.partnerBubble, op));
+  r.setProperty('--user-text', appearance.userText); r.setProperty('--kp-text', appearance.kpText); r.setProperty('--partner-text', appearance.partnerText);
+  const dim = appearance.bgDim/100;
+  if (appearance.bgImage) document.body.style.background = "linear-gradient(rgba(0,0,0," + dim + "),rgba(0,0,0," + dim + ")), url('" + appearance.bgImage + "') center/cover fixed no-repeat";
+  else document.body.style.background = appearance.bg;
+}
+function saveAppearanceStorage() { try { localStorage.setItem('cocAppearance', JSON.stringify(appearance)); } catch(e) {} }
+function buildThemeButtons() {
+  const box = document.getElementById('themeBtns'); box.innerHTML = '';
+  THEMES.forEach(t => { const b = document.createElement('button'); b.className = 'theme-btn'; b.textContent = t.name; b.style.background = t.v.panel; b.style.color = t.v.text; b.style.borderColor = t.v.accent; b.onclick = () => { Object.assign(appearance, t.v); applyAppearance(); saveAppearanceStorage(); loadAppearancePanel(); }; box.appendChild(b); });
+}
+function loadAppearancePanel() {
+  document.getElementById('fontSize').value = appearance.fontSize; document.getElementById('fsVal').textContent = appearance.fontSize;
+  let fi = FONT_OPTIONS.findIndex(f => f[1] === appearance.fontFamily); document.getElementById('fontFamily').value = fi < 0 ? 0 : fi;
+  document.getElementById('lineHeight').value = appearance.lineHeight; document.getElementById('lhVal').textContent = appearance.lineHeight;
+  document.getElementById('textColor').value = appearance.text; document.getElementById('accent').value = appearance.accent;
+  document.getElementById('bgColor').value = appearance.bg; document.getElementById('bgImage').value = appearance.bgImage || '';
+  document.getElementById('bgDim').value = appearance.bgDim; document.getElementById('dimVal').textContent = appearance.bgDim;
+  document.getElementById('userBubble').value = appearance.userBubble; document.getElementById('userText').value = appearance.userText;
+  document.getElementById('kpBubble').value = appearance.kpBubble; document.getElementById('kpText').value = appearance.kpText;
+  document.getElementById('partnerBubble').value = appearance.partnerBubble; document.getElementById('partnerText').value = appearance.partnerText;
+  document.getElementById('bubbleRadius').value = appearance.bubbleRadius; document.getElementById('brVal').textContent = appearance.bubbleRadius;
+  document.getElementById('bubbleOpacity').value = appearance.bubbleOpacity; document.getElementById('boVal').textContent = appearance.bubbleOpacity;
+  document.getElementById('msgWidth').value = appearance.msgWidth; document.getElementById('mwVal').textContent = appearance.msgWidth;
+  document.getElementById('msgGap').value = appearance.msgGap; document.getElementById('mgVal').textContent = appearance.msgGap;
+  document.getElementById('typewriter').value = appearance.typewriter ? '1' : '0';
+}
+function bindAppearanceControls() {
+  const F = document.getElementById('fontFamily');
+  FONT_OPTIONS.forEach((f, i) => { const opt = document.createElement('option'); opt.value = i; opt.textContent = f[0]; F.appendChild(opt); });
+  F.onchange = () => { appearance.fontFamily = FONT_OPTIONS[parseInt(F.value)] ? FONT_OPTIONS[parseInt(F.value)][1] : DEFAULT_APPEARANCE.fontFamily; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('fontSize').oninput = () => { appearance.fontSize = parseInt(document.getElementById('fontSize').value)||15; document.getElementById('fsVal').textContent = appearance.fontSize; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('lineHeight').oninput = () => { appearance.lineHeight = parseFloat(document.getElementById('lineHeight').value)||1.7; document.getElementById('lhVal').textContent = appearance.lineHeight; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('textColor').oninput = () => { appearance.text = document.getElementById('textColor').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('accent').oninput = () => { appearance.accent = document.getElementById('accent').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('bgColor').oninput = () => { appearance.bg = document.getElementById('bgColor').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('bgImage').oninput = () => { appearance.bgImage = document.getElementById('bgImage').value.trim(); applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('bgDim').oninput = () => { appearance.bgDim = parseInt(document.getElementById('bgDim').value)||0; document.getElementById('dimVal').textContent = appearance.bgDim; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('userBubble').oninput = () => { appearance.userBubble = document.getElementById('userBubble').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('userText').oninput = () => { appearance.userText = document.getElementById('userText').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('kpBubble').oninput = () => { appearance.kpBubble = document.getElementById('kpBubble').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('kpText').oninput = () => { appearance.kpText = document.getElementById('kpText').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('partnerBubble').oninput = () => { appearance.partnerBubble = document.getElementById('partnerBubble').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('partnerText').oninput = () => { appearance.partnerText = document.getElementById('partnerText').value; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('bubbleRadius').oninput = () => { appearance.bubbleRadius = parseInt(document.getElementById('bubbleRadius').value)||10; document.getElementById('brVal').textContent = appearance.bubbleRadius; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('bubbleOpacity').oninput = () => { appearance.bubbleOpacity = parseInt(document.getElementById('bubbleOpacity').value)||100; document.getElementById('boVal').textContent = appearance.bubbleOpacity; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('msgWidth').oninput = () => { appearance.msgWidth = parseInt(document.getElementById('msgWidth').value)||85; document.getElementById('mwVal').textContent = appearance.msgWidth; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('msgGap').oninput = () => { appearance.msgGap = parseInt(document.getElementById('msgGap').value)||12; document.getElementById('mgVal').textContent = appearance.msgGap; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('typewriter').onchange = () => { appearance.typewriter = document.getElementById('typewriter').value === '1'; saveAppearanceStorage(); };
+  document.getElementById('btnResetAppearance').onclick = () => { appearance = Object.assign({}, DEFAULT_APPEARANCE); applyAppearance(); saveAppearanceStorage(); loadAppearancePanel(); };
+}
+
+function cleanMd(text) { return String(text==null?'':text).replace(/^#{1,6}[ \t]*/gm,'').replace(/\*\*(.*?)\*\*/g,'$1').replace(/__(.*?)__/g,'$1').replace(/^[ \t]*[-*][ \t]+/gm,'').replace(/^[ \t]*\d+[.、)][ \t]+/gm,'').replace(/^-{3,}[ \t]*$/gm,'').replace(/^\*{3,}[ \t]*$/gm,'').replace(/[|]/g,'　').replace(/`/g,''); }
+function pinToBoard(text) {
+  const sel = prompt('把这条记入调查板哪一类？\n1=线索  2=NPC  3=目标  4=地点', '1');
+  const map = {'1':'clues','2':'npcs','3':'goals','4':'places'};
+  if (sel && map[sel]) { if (!board[map[sel]]) board[map[sel]] = []; board[map[sel]].push(cleanMd(text).trim()); saveBoard(); alert('已记入调查板'); }
+}
+function buildRow(role, text) {
+  const row = document.createElement('div'); row.className = 'msg-row ' + role;
+  const bubble = document.createElement('div'); bubble.className = 'msg ' + role; bubble.textContent = cleanMd(text); row.appendChild(bubble);
+  const pin = document.createElement('button'); pin.className = 'pin-btn'; pin.textContent = '📌'; pin.title = '记入调查板'; pin.onclick = () => pinToBoard(text); row.appendChild(pin);
+  return {row: row, bubble: bubble};
+}
+function addMsg(role, text) {
+  if (role === 'sys') { const div = document.createElement('div'); div.className = 'msg sys'; div.textContent = cleanMd(text); chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; }
+  const r = buildRow(role, text); chatEl.appendChild(r.row); chatEl.scrollTop = chatEl.scrollHeight; return r.bubble;
+}
+function addMsgType(role, text) {
+  const full = cleanMd(text);
+  if (!appearance.typewriter || role !== 'kp') return addMsg(role, text);
+  const r = buildRow(role, text); chatEl.appendChild(r.row);
+  const bubble = r.bubble; bubble.textContent = '';
+  let i = 0; const chunk = Math.max(1, Math.ceil(full.length / 150));
+  const timer = setInterval(() => { i += chunk; bubble.textContent = full.slice(0, i); chatEl.scrollTop = chatEl.scrollHeight; if (i >= full.length) { bubble.textContent = full; clearInterval(timer); } }, 15);
+  bubble.onclick = () => { bubble.textContent = full; clearInterval(timer); };
+  return bubble;
+}
+function addTyping() { const div = document.createElement('div'); div.className = 'msg typing'; div.textContent = '🐙 正在输入…'; chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; }
+
+async function loadConfig() {
+  const r = await fetch('/api/config'); const cfg = await r.json();
+  document.getElementById('cfgUrl').value = cfg.base_url || ''; document.getElementById('cfgKey').value = cfg.api_key || ''; document.getElementById('cfgModel').value = cfg.model || '';
+  document.getElementById('setup').style.display = (cfg.base_url && cfg.api_key && cfg.model) ? 'none' : 'block';
+}
+async function loadSession() {
+  const r = await fetch('/api/session'); const s = await r.json();
+  if (s.summary) addMsg('sys', '📝 剧情摘要：\n' + s.summary);
+  const recent = s.recent || [];
+  if (recent.length) {
+    addMsg('sys', '—— 以下为上次的对话记录 ——');
+    recent.forEach(m => { let cls = 'kp'; if (m.role === 'user') cls = (m.content && m.content.indexOf('【') === 0) ? 'partner' : 'user'; addMsg(cls, m.content); });
+    addMsg('sys', '—— 记录到此，可以继续了 ——');
+  } else { addMsg('sys', '已就绪。输入你的行动，然后点「让KP回复」开始跑团。'); }
+}
+async function send() {
+  const text = input.value.trim(); if (!text) return;
+  addMsg('user', text); input.value = '';
+  const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); const data = await r.json();
+  if (data.dice !== undefined) addMsg('kp', data.dice);
+}
+async function kpReply() {
+  const typing = addTyping();
+  const r = await fetch('/api/kp_reply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
+  if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
+  lastKpMsgEl = addMsgType('kp', data.reply);
+}
+async function kpReroll() {
+  const typing = addTyping();
+  const r = await fetch('/api/kp_reroll', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
+  if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
+  if (lastKpMsgEl) lastKpMsgEl.textContent = cleanMd(data.reply); else lastKpMsgEl = addMsgType('kp', data.reply);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+async function partnerAct() {
+  const typing = addTyping();
+  const r = await fetch('/api/partner_act', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
+  if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
+  addMsg('partner', data.reply);
+}
+
+function openDrawer() { document.getElementById('drawer').classList.add('open'); document.getElementById('drawerMask').style.display = 'block'; }
+function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('drawerMask').style.display = 'none'; }
+document.getElementById('btnMenu').onclick = openDrawer;
+document.getElementById('drawerMask').onclick = closeDrawer;
+function showPage(name) {
+  ['Chat','Char','Board','Module','KpPersona','Partner','Save','Appearance'].forEach(t => {
+    const view = document.getElementById(t.toLowerCase()+'View');
+    if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none';
+  });
+  document.querySelectorAll('#drawer [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
+  closeDrawer();
+}
+document.querySelectorAll('#drawer [data-nav]').forEach(b => {
+  b.onclick = () => {
+    const nav = b.dataset.nav;
+    showPage(nav);
+    if (nav === 'Char') loadChars();
+    if (nav === 'Board') loadBoard();
+    if (nav === 'Module') loadModule();
+    if (nav === 'KpPersona') loadKpPersona();
+    if (nav === 'Partner') loadPartner();
+    if (nav === 'Save') loadSaves();
+    if (nav === 'Appearance') loadAppearancePanel();
+  };
+});
+document.getElementById('btnReset').onclick = async () => {
+  if (!confirm('确定清空【当前团】的对话与记忆？（其他团不受影响）')) return;
+  await fetch('/api/reset', {method:'POST'}); chatEl.innerHTML = ''; addMsg('sys', '已清空当前团的对话。'); closeDrawer();
+};
+document.getElementById('btnSetup').onclick = () => { const s = document.getElementById('setup'); s.style.display = s.style.display==='none' ? 'block' : 'none'; };
+document.getElementById('btnSaveCfg').onclick = async () => {
+  await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+    base_url: document.getElementById('cfgUrl').value.trim(), api_key: document.getElementById('cfgKey').value.trim(), model: document.getElementById('cfgModel').value.trim()
+  })});
+  document.getElementById('setup').style.display = 'none'; addMsg('sys', '配置已保存。');
+};
+
+async function loadMeta() { const r = await fetch('/api/meta'); const m = await r.json(); SKILLS = m.skills || []; OCCUPATIONS = m.occupations || {}; }
+
+// --- KP人设 ---
+async function loadKpPersona() { const r = await fetch('/api/kp_persona'); const d = await r.json(); document.getElementById('kpPersonaText').value = d.persona || ''; }
+document.getElementById('btnSaveKpPersona').onclick = async () => {
+  await fetch('/api/kp_persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({persona: document.getElementById('kpPersonaText').value})});
+  alert('KP人设已保存，会应用到所有团的KP');
+};
+
+// --- 调查板 ---
+async function loadBoard() { const r = await fetch('/api/board'); board = await r.json(); renderBoard(); }
+function renderBoard() {
+  ['clues','npcs','goals','places'].forEach(type => {
+    const box = document.querySelector('.board-list[data-type="'+type+'"]'); if (!box) return; box.innerHTML = '';
+    (board[type]||[]).forEach((item, idx) => {
+      const div = document.createElement('div'); div.className = 'board-item';
+      const sp = document.createElement('span'); sp.textContent = item;
+      const edit = document.createElement('button'); edit.textContent = '✎';
+      edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } };
+      const del = document.createElement('button'); del.className = 'del'; del.textContent = '×';
+      del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); };
+      div.appendChild(sp); div.appendChild(edit); div.appendChild(del); box.appendChild(div);
+    });
+  });
+}
+async function saveBoard() { await fetch('/api/board', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(board)}); }
+document.querySelectorAll('[data-addbtn]').forEach(btn => {
+  btn.onclick = () => {
+    const type = btn.dataset.addbtn; const inp = document.querySelector('input[data-add="'+type+'"]'); const val = inp.value.trim(); if (!val) return;
+    if (!board[type]) board[type] = []; board[type].push(val); inp.value = ''; saveBoard(); renderBoard();
+  };
+});
+
+// --- 角色卡 ---
+function scheduleSave() { if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveChars(false); }, 700); }
+async function saveChars(refresh) { await fetch('/api/characters', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(charsData)}); if (refresh) renderCharList(); }
+function calcDerived(a) {
+  const con=a.CON||0, siz=a.SIZ||0, pow=a.POW||0, str=a.STR||0, dex=a.DEX||0;
+  const t = str + siz; let db='0', build=0;
+  if(t<=64){db='-2';build=-2;} else if(t<=84){db='-1';build=-1;} else if(t<=124){db='0';build=0;}
+  else if(t<=164){db='+1D4';build=1;} else if(t<=204){db='+1D6';build=2;} else {db='+2D6';build=3;}
+  let mov = (str>=siz && dex>=siz) ? 9 : (str>=siz || dex>=siz ? 8 : 7);
+  return {hp_max:Math.floor((con+siz)/10), mp_max:Math.floor(pow/5), san_max:pow, db:db, build:build, mov:mov};
+}
+function emptyChar() {
+  const skills = {}; SKILLS.forEach(s => skills[s] = 0);
+  return { id: Date.now().toString(36) + Math.random().toString(36).slice(2,6), info: {name:'',player:'',occupation:'',age:'',sex:'',residence:'',birthplace:'',note:''}, attributes: {STR:0,CON:0,SIZ:0,DEX:0,APP:0,INT:0,POW:0,EDU:0,LUCK:0}, cur: {hp:0,mp:0,san:0}, skills: skills, occ_skills: [], background: {desc:'',belief:'',people:'',places:'',possessions:'',traits:'',scars:'',phobias:''}, weapons: [], madness: {type:'',symptom:'',rounds:0} };
+}
+function madText(c) { const m = c.madness || {}; if (m.type) return '当前：<b style="color:#e74c3c">'+esc(m.type)+'疯狂</b>（'+esc(m.symptom||'')+ (m.rounds? '，剩余 '+m.rounds+' 轮':'') +'）'; return '<span style="color:var(--dim)">精神正常</span>'; }
+function panelHTML(c) {
+  const occOpts = ['<option value="">— 自定义职业 —</option>'].concat(Object.keys(OCCUPATIONS).map(o => '<option value="'+o+'">'+o+'</option>')).join('');
+  let html = '';
+  html += '<div class="card"><h2>① 基本信息</h2><div class="grid">';
+  [['name','姓名'],['player','玩家'],['age','年龄'],['sex','性别'],['residence','居住地'],['birthplace','出生地']].forEach(f => { html += '<div class="field"><label>'+f[1]+'</label><input data-info="'+f[0]+'" value="'+esc(c.info[f[0]]||'')+'"></div>'; });
+  html += '<div class="field"><label>职业</label><select class="occSelect">'+occOpts+'</select></div>';
+  html += '<div class="field" style="grid-column:span 2"><label>备注</label><input data-info="note" value="'+esc(c.info.note||'')+'"></div>';
+  html += '<div class="field" style="grid-column:span 3"><div class="occHint" style="font-size:12px;color:var(--dim)"></div></div></div></div>';
+  html += '<div class="card"><h2>② 属性</h2><div class="grid">';
+  [['STR','力量'],['CON','体质'],['SIZ','体型'],['DEX','敏捷'],['APP','外貌'],['INT','智力'],['POW','意志'],['EDU','教育'],['LUCK','幸运']].forEach(a => { html += '<div class="field"><label>'+a[1]+' ('+a[0]+')</label><div class="stepper"><button type="button" class="step" data-step="-5" data-attr="'+a[0]+'">−</button><input type="number" data-attr="'+a[0]+'" value="'+(c.attributes[a[0]]||0)+'"><button type="button" class="step" data-step="5" data-attr="'+a[0]+'">＋</button></div></div>'; });
+  html += '</div></div>';
+  const d = calcDerived(c.attributes);
+  html += '<div class="card"><h2>③ 衍生数值（自动计算）</h2><div class="derived">';
+  html += '<div class="dv">HP 当前 <b><input type="number" class="curHp" value="'+c.cur.hp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="hpMax">'+d.hp_max+'</b></div>';
+  html += '<div class="dv">MP 当前 <b><input type="number" class="curMp" value="'+c.cur.mp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="mpMax">'+d.mp_max+'</b></div>';
+  html += '<div class="dv">SAN 当前 <b><input type="number" class="curSan" value="'+c.cur.san+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="sanMax">'+d.san_max+'</b></div>';
+  html += '<div class="dv">DB <b class="dbVal">'+d.db+'</b></div><div class="dv">体格 <b class="buildVal">'+d.build+'</b></div><div class="dv">移动 <b class="movVal">'+d.mov+'</b></div></div></div>';
+  html += '<div class="card"><h2>⑦ 精神状态</h2><div style="display:flex;align-items:center;gap:10px"><div class="madnessText" style="flex:1">'+madText(c)+'</div><button type="button" class="btnCureMad" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 12px;border-radius:6px;cursor:pointer">解除疯狂</button></div></div>';
+  html += '<div class="card"><h2>④ 技能（★为本职技能）</h2><div class="skillgrid">';
+  SKILLS.forEach(s => { const isOcc = (c.occ_skills||[]).indexOf(s) >= 0; html += '<div class="skillrow'+(isOcc?' occ':'')+'" data-skill="'+s+'"><span class="sn">'+s+' <span class="st" style="'+(isOcc?'':'display:none')+'">★</span></span><button type="button" class="step" data-step="-5" data-skill="'+s+'">−</button><input type="number" data-skill="'+s+'" value="'+(c.skills[s]||0)+'"><button type="button" class="step" data-step="5" data-skill="'+s+'">＋</button></div>'; });
+  html += '</div></div>';
+  html += '<div class="card"><h2>⑤ 背景故事</h2><div class="grid2">';
+  [['desc','个人描述'],['belief','思想/信念'],['people','重要之人'],['places','意义非凡之地'],['possessions','宝贵之物'],['traits','特质'],['scars','伤疤'],['phobias','恐惧症/躁狂症']].forEach(b => { html += '<div class="field"><label>'+b[1]+'</label><textarea data-bg="'+b[0]+'">'+esc(c.background[b[0]]||'')+'</textarea></div>'; });
+  html += '</div></div>';
+  html += '<div class="card"><h2>⑥ 武器表</h2><div class="weaponList"></div><button type="button" class="btnAddWeapon" style="background:var(--bg);border:1px dashed var(--line);color:var(--text);padding:8px 16px;border-radius:6px;cursor:pointer">＋ 添加武器</button></div>';
+  html += '<div class="savebar"><button type="button" class="btnSaveChar">保存</button><button type="button" class="btnSetCur">设为当前卡</button><button type="button" class="btnDelChar">删除</button></div>';
+  return html;
+}
+function updateDerived(panel, c) { const d = calcDerived(c.attributes); const set = (cls, v) => { const el = panel.querySelector('.'+cls); if (el) el.textContent = v; }; set('hpMax', d.hp_max); set('mpMax', d.mp_max); set('sanMax', d.san_max); set('dbVal', d.db); set('buildVal', d.build); set('movVal', d.mov); }
+function updateSkillStars(panel, c) { panel.querySelectorAll('.skillrow').forEach(row => { const isOcc = (c.occ_skills||[]).indexOf(row.dataset.skill) >= 0; row.classList.toggle('occ', isOcc); const st = row.querySelector('.st'); if (st) st.style.display = isOcc ? 'inline' : 'none'; }); }
+function renderWeapons(panel, c) {
+  const wl = panel.querySelector('.weaponList'); if (!wl) return; wl.innerHTML = '';
+  (c.weapons||[]).forEach((w, idx) => {
+    const row = document.createElement('div'); row.className = 'wrow';
+    row.innerHTML = '<input placeholder="武器名" value="'+esc(w.name||'')+'"><input placeholder="技能" value="'+esc(w.skill||'')+'" style="flex:0.6"><input placeholder="伤害" value="'+esc(w.damage||'')+'" style="flex:0.6"><input placeholder="备注" value="'+esc(w.note||'')+'"><button>✕</button>';
+    const ins = row.querySelectorAll('input');
+    ins[0].oninput = () => { w.name = ins[0].value; scheduleSave(); }; ins[1].oninput = () => { w.skill = ins[1].value; scheduleSave(); };
+    ins[2].oninput = () => { w.damage = ins[2].value; scheduleSave(); }; ins[3].oninput = () => { w.note = ins[3].value; scheduleSave(); };
+    row.querySelector('button').onclick = () => { c.weapons.splice(idx,1); renderWeapons(panel, c); scheduleSave(); };
+    wl.appendChild(row);
+  });
+}
+function bindPanelEvents(panel, c) {
+  const sel = panel.querySelector('.occSelect');
+  if (c.info.occupation && !OCCUPATIONS[c.info.occupation]) { const opt = document.createElement('option'); opt.value = c.info.occupation; opt.textContent = c.info.occupation + '（自定义）'; sel.insertBefore(opt, sel.firstChild); }
+  sel.value = c.info.occupation || '';
+  function updateOccHint() { if (c.info.occupation && OCCUPATIONS[c.info.occupation]) panel.querySelector('.occHint').textContent = '信用评级：'+OCCUPATIONS[c.info.occupation].credit+'　｜　技能点：'+OCCUPATIONS[c.info.occupation].points; else if (c.info.occupation) panel.querySelector('.occHint').textContent = '自定义职业。'; else panel.querySelector('.occHint').textContent = '自定义职业：请自行填写职业名。'; }
+  updateOccHint();
+  sel.onchange = () => { const o = sel.value; if (OCCUPATIONS[o]) { c.info.occupation = o; c.occ_skills = OCCUPATIONS[o].skills.slice(); } else { c.info.occupation = ''; c.occ_skills = []; } updateOccHint(); updateSkillStars(panel, c); scheduleSave(); };
+  const cureBtn = panel.querySelector('.btnCureMad'); if (cureBtn) cureBtn.onclick = () => { c.madness = {type:'',symptom:'',rounds:0}; panel.querySelector('.madnessText').innerHTML = madText(c); scheduleSave(); };
+  panel.querySelectorAll('[data-info]').forEach(el => { el.oninput = () => { c.info[el.dataset.info] = el.value; scheduleSave(); }; });
+  panel.querySelectorAll('[data-attr]').forEach(el => { el.oninput = () => { c.attributes[el.dataset.attr] = parseInt(el.value)||0; updateDerived(panel, c); scheduleSave(); }; });
+  panel.querySelectorAll('input[data-skill]').forEach(el => { el.oninput = () => { c.skills[el.dataset.skill] = parseInt(el.value)||0; scheduleSave(); }; });
+  panel.querySelectorAll('[data-bg]').forEach(el => { el.oninput = () => { c.background[el.dataset.bg] = el.value; scheduleSave(); }; });
+  panel.querySelectorAll('.curHp, .curMp, .curSan').forEach(el => { const k = el.classList.contains('curHp') ? 'hp' : (el.classList.contains('curMp') ? 'mp' : 'san'); el.oninput = () => { c.cur[k] = parseInt(el.value)||0; scheduleSave(); }; });
+  panel.querySelectorAll('.step').forEach(btn => {
+    btn.onclick = () => {
+      const step = parseInt(btn.dataset.step) || 0; const attrKey = btn.dataset.attr, skillKey = btn.dataset.skill; let inputEl = null;
+      if (attrKey) inputEl = panel.querySelector('input[data-attr="'+attrKey+'"]');
+      if (skillKey) inputEl = panel.querySelector('input[data-skill="'+skillKey+'"]');
+      if (!inputEl) return;
+      let v = parseInt(inputEl.value) || 0; v = Math.max(0, Math.min(99, v + step)); inputEl.value = v;
+      if (attrKey) { c.attributes[attrKey] = v; updateDerived(panel, c); } if (skillKey) { c.skills[skillKey] = v; } scheduleSave();
+    };
+  });
+  renderWeapons(panel, c);
+  panel.querySelector('.btnAddWeapon').onclick = () => { c.weapons.push({name:'',skill:'',damage:'',note:''}); renderWeapons(panel, c); scheduleSave(); };
+  panel.querySelector('.btnSaveChar').onclick = () => { saveChars(true); alert('已保存'); };
+  panel.querySelector('.btnSetCur').onclick = () => { charsData.current = c.id; showCurrentPanel(); renderCharList(); saveChars(false); alert('已设为当前卡'); };
+  panel.querySelector('.btnDelChar').onclick = () => { deleteChar(c); };
+}
+function buildPanel(c) { const panel = document.createElement('div'); panel.className = 'char-panel'; panel.dataset.cid = c.id; panel.style.display = 'none'; panel.innerHTML = panelHTML(c); bindPanelEvents(panel, c); return panel; }
+function buildCharUI() {
+  const main = document.getElementById('charMain'); main.innerHTML = ''; charPanels = {};
+  if (!charsData.characters.length) { main.innerHTML = '<p style="color:var(--dim);padding:10px">点「新建角色卡」开始录入。</p>'; renderCharList(); return; }
+  if (!charsData.current || !charsData.characters.find(c => c.id === charsData.current)) charsData.current = charsData.characters[0].id;
+  charsData.characters.forEach(c => { const p = buildPanel(c); main.appendChild(p); charPanels[c.id] = p; });
+  showCurrentPanel(); renderCharList();
+}
+function showCurrentPanel() { Object.keys(charPanels).forEach(cid => { charPanels[cid].style.display = (cid === charsData.current) ? 'block' : 'none'; }); }
+function renderCharList() {
+  const el = document.getElementById('charList'); el.innerHTML = '';
+  charsData.characters.forEach(c => { const div = document.createElement('div'); div.className = 'char-item' + (c.id === charsData.current ? ' current' : ''); div.textContent = (c.info && c.info.name) || '(未命名)'; div.onclick = () => { charsData.current = c.id; showCurrentPanel(); renderCharList(); saveChars(false); document.getElementById('charMain').scrollTop = 0; }; el.appendChild(div); });
+}
+function deleteChar(c) {
+  if (!confirm('确定删除这张角色卡？')) return;
+  charsData.characters = charsData.characters.filter(x => x.id !== c.id);
+  const panel = charPanels[c.id]; if (panel && panel.parentNode) panel.parentNode.removeChild(panel); delete charPanels[c.id];
+  if (charsData.current === c.id) charsData.current = charsData.characters[0] ? charsData.characters[0].id : null;
+  if (!charsData.characters.length) document.getElementById('charMain').innerHTML = '<p style="color:var(--dim);padding:10px">点「新建角色卡」开始录入。</p>';
+  showCurrentPanel(); renderCharList(); saveChars(false);
+}
+async function loadChars() { const r = await fetch('/api/characters'); charsData = await r.json(); buildCharUI(); }
+document.getElementById('btnNewChar').onclick = () => {
+  const main = document.getElementById('charMain'); if (main.querySelector('p')) main.innerHTML = '';
+  const c = emptyChar(); charsData.characters.push(c); charsData.current = c.id;
+  const panel = buildPanel(c); main.appendChild(panel); charPanels[c.id] = panel; showCurrentPanel(); renderCharList(); saveChars(false); main.scrollTop = 0;
+};
+
+// --- 战斗 ---
+function loadCombat() { try { const c = JSON.parse(localStorage.getItem('cocCombat') || 'null'); if (c) combat = c; } catch(e) {} }
+function saveCombat() { try { localStorage.setItem('cocCombat', JSON.stringify(combat)); } catch(e) {} }
+function sortedParts() { return combat.participants.slice().sort((a,b) => b.dex - a.dex); }
+function renderCombat() {
+  const list = document.getElementById('combatList'); list.innerHTML = ''; const sorted = sortedParts();
+  document.getElementById('combatRound').textContent = '第 ' + combat.round + ' 轮';
+  const acting = sorted[combat.turnIndex]; document.getElementById('combatNow').textContent = acting ? ('当前行动：' + acting.name) : '';
+  sorted.forEach((p, i) => {
+    const div = document.createElement('div'); div.className = 'cpart' + (i === combat.turnIndex ? ' cur' : '');
+    div.innerHTML = '<span class="cname">'+(i+1)+'. '+esc(p.name)+'（DEX '+p.dex+'）</span><span class="chp">HP '+p.hp+'/'+p.hpMax+'</span>';
+    const minus = document.createElement('button'); minus.textContent = 'HP-'; minus.onclick = () => { p.hp = Math.max(0, p.hp-1); saveCombat(); renderCombat(); };
+    const plus = document.createElement('button'); plus.textContent = 'HP+'; plus.onclick = () => { p.hp = Math.min(p.hpMax, p.hp+1); saveCombat(); renderCombat(); };
+    const rm = document.createElement('button'); rm.textContent = '×'; rm.onclick = () => { combat.participants = combat.participants.filter(x => x !== p); saveCombat(); renderCombat(); };
+    div.appendChild(minus); div.appendChild(plus); div.appendChild(rm); list.appendChild(div);
+  });
+}
+document.getElementById('btnCombat').onclick = () => { document.getElementById('combatModal').style.display = 'block'; renderCombat(); };
+document.getElementById('btnCloseCombat').onclick = () => { document.getElementById('combatModal').style.display = 'none'; };
+document.getElementById('btnAddPart').onclick = () => { const name = document.getElementById('cAddName').value.trim(); const dex = parseInt(document.getElementById('cAddDex').value) || 0; const hp = parseInt(document.getElementById('cAddHp').value) || 10; if (!name) return; combat.participants.push({name:name, dex:dex, hp:hp, hpMax:hp}); document.getElementById('cAddName').value = ''; document.getElementById('cAddDex').value = ''; document.getElementById('cAddHp').value = ''; saveCombat(); renderCombat(); };
+document.getElementById('btnAddSelf').onclick = () => { const c = charsData.characters.find(x => x.id === charsData.current) || charsData.characters[0]; if (!c) { alert('没有角色卡'); return; } const hpMax = Math.floor(((c.attributes.CON||0)+(c.attributes.SIZ||0))/10); combat.participants.push({name:(c.info.name||'调查员'), dex:(c.attributes.DEX||0), hp:(c.cur.hp||hpMax), hpMax:hpMax}); saveCombat(); renderCombat(); };
+document.getElementById('btnNextTurn').onclick = () => { const n = combat.participants.length; if (n === 0) return; combat.turnIndex++; if (combat.turnIndex >= n) { combat.turnIndex = 0; combat.round++; } saveCombat(); renderCombat(); };
+document.getElementById('btnNextRound').onclick = () => { combat.round++; combat.turnIndex = 0; saveCombat(); renderCombat(); };
+document.getElementById('btnClearCombat').onclick = () => { if (!confirm('清空战斗？')) return; combat = {round:1, turnIndex:0, participants:[]}; saveCombat(); renderCombat(); };
+
+// --- 伙伴/模组/存档 ---
+async function loadPartner() {
+  const r = await fetch('/api/partner'); const p = await r.json();
+  document.getElementById('partnerEnabled').value = p.enabled ? '1' : '0';
+  const sel = document.getElementById('partnerChar'); sel.innerHTML = '';
+  charsData.characters.forEach(c => { const opt = document.createElement('option'); opt.value = c.id; opt.textContent = ((c.info && c.info.name) || '(未命名)') + (c.id === charsData.current ? '（当前玩家卡）' : ''); sel.appendChild(opt); });
+  sel.value = p.char_id || ''; document.getElementById('partnerPersona').value = p.persona || '';
+}
+document.getElementById('partnerSaveBtn').onclick = async () => { const p = { enabled: document.getElementById('partnerEnabled').value === '1', char_id: document.getElementById('partnerChar').value, persona: document.getElementById('partnerPersona').value }; await fetch('/api/partner', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(p)}); alert('伙伴设置已保存'); };
+async function loadModule() {
+  const r = await fetch('/api/module'); const m = await r.json();
+  document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）';
+  try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {}
+}
+document.getElementById('btnSaveModule').onclick = async () => { const text = document.getElementById('moduleText').value; await fetch('/api/module/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); alert('模组已保存到当前团'); };
+document.getElementById('btnPrepareModule').onclick = async () => {
+  document.getElementById('moduleNotes').textContent = '正在生成带团手册...';
+  const r = await fetch('/api/module/prepare', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
+  if (data.ok) { document.getElementById('moduleNotes').textContent = data.notes; alert('已生成'); } else { document.getElementById('moduleNotes').textContent = '生成失败：' + (data.error || '未知错误'); }
+};
+async function loadSaves() {
+  const r = await fetch('/api/saves'); const data = await r.json();
+  const el = document.getElementById('saveList'); el.innerHTML = '';
+  if (!data.saves || !data.saves.length) { el.innerHTML = '<p style="color:var(--dim)">还没有存档。</p>'; return; }
+  data.saves.forEach(s => {
+    const div = document.createElement('div'); div.className = 'save-item' + (s.current ? ' cur' : '');
+    const info = document.createElement('div'); info.className = 'info';
+    let modLine = s.has_module ? ('📘 模组：' + esc(s.module_preview || '（有内容）')) : '（无模组）';
+    info.innerHTML = '<b>' + esc(s.name) + (s.current ? ' （当前）' : '') + '</b><span>' + esc(s.time) + '</span><span>' + s.count + '条消息</span>' + (s.summary ? '<br><span>' + esc(s.summary) + '</span>' : '') + '<span class="mod">' + modLine + '</span>';
+    const sw = document.createElement('button'); sw.textContent = s.current ? '当前' : '切换'; if (s.current) sw.disabled = true;
+    sw.onclick = async () => { await fetch('/api/saves/switch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); location.reload(); };
+    const mo = document.createElement('button'); mo.textContent = '📖模组';
+    mo.onclick = async () => { if (!s.current) { await fetch('/api/saves/switch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); } location.href = ''; setTimeout(() => {}, 50); await new Promise(res => setTimeout(res, 300)); showPage('Module'); loadModule(); };
+    const rn = document.createElement('button'); rn.textContent = '重命名';
+    rn.onclick = async () => { const nn = prompt('新名称', s.name); if (nn === null) return; await fetch('/api/saves/rename', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id, name:nn})}); loadSaves(); };
+    const dl = document.createElement('button'); dl.className = 'del'; dl.textContent = '删除';
+    dl.onclick = async () => { if (!confirm('确定删除存档「' + s.name + '」？（记忆和模组都会删除）')) return; await fetch('/api/saves/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); location.reload(); };
+    div.appendChild(info); div.appendChild(sw); div.appendChild(mo); div.appendChild(rn); div.appendChild(dl); el.appendChild(div);
+  });
+}
+document.getElementById('btnSaveNew').onclick = async () => { const name = document.getElementById('saveName').value.trim(); await fetch('/api/saves/new', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name})}); location.reload(); };
+document.getElementById('btnExport').onclick = async () => {
+  const r = await fetch('/api/export'); const data = await r.json();
+  const blob = new Blob([data.text || ''], {type:'text/plain;charset=utf-8'}); const url = URL.createObjectURL(blob); const a = document.createElement('a');
+  a.href = url; a.download = '跑团记录_' + new Date().toISOString().slice(0,10) + '.txt'; a.click(); URL.revokeObjectURL(url);
+};
+async function loadCurrentTeamName() { try { const r = await fetch('/api/saves'); const d = await r.json(); const cur = (d.saves||[]).find(s => s.current); document.getElementById('curTeam').textContent = cur ? ('· ' + cur.name) : ''; } catch(e) {} }
+
+function esc(s) { return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+document.getElementById('send').onclick = send;
+document.getElementById('btnKpReply').onclick = kpReply;
+document.getElementById('btnKpReroll').onclick = kpReroll;
+document.getElementById('btnPartner').onclick = partnerAct;
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+
+(async () => {
+  loadAppearance(); bindAppearanceControls(); buildThemeButtons(); loadCombat();
+  await loadMeta(); await loadChars(); await loadSession(); await loadConfig(); await loadBoard(); await loadCurrentTeamName();
+})();
+</script>
+</body>
+</html>'''
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, obj, status=200):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path in ("/", "/index.html"):
+            data = HTML_PAGE.encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        elif self.path == "/api/config": self._json(load_config())
+        elif self.path == "/api/meta": self._json({"skills": SKILLS_LIST, "occupations": OCCUPATIONS})
+        elif self.path == "/api/characters": self._json(load_chars())
+        elif self.path == "/api/session": self._json({"summary": session.get("summary", ""), "recent": session.get("recent", [])})
+        elif self.path == "/api/saves": self._json(api_saves_list())
+        elif self.path == "/api/module": self._json(load_module())
+        elif self.path == "/api/partner": self._json(load_partner())
+        elif self.path == "/api/board": self._json(load_board())
+        elif self.path == "/api/export": self._json(api_export())
+        elif self.path == "/api/kp_persona": self._json(get_kp_persona())
+        else: self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length) if length else b"{}"
+        try: data = json.loads(body.decode("utf-8"))
+        except Exception: data = {}
+        if self.path == "/api/config":
+            cfg = load_config(); cfg.update(data); save_config(cfg); self._json({"ok": True})
+        elif self.path == "/api/characters": save_chars(data); self._json({"ok": True})
+        elif self.path == "/api/chat": self._json(handle_chat(data.get("text", ""), load_config()))
+        elif self.path == "/api/kp_reply": self._json({"reply": kp_reply(load_config())})
+        elif self.path == "/api/kp_reroll": self._json({"reply": kp_reroll(load_config())})
+        elif self.path == "/api/partner": save_partner(data); self._json({"ok": True})
+        elif self.path == "/api/partner_act": self._json({"reply": partner_act(load_config())})
+        elif self.path == "/api/reset": reset_session(); self._json({"ok": True})
+        elif self.path == "/api/saves/new": self._json(api_save_new(data.get("name", "")))
+        elif self.path == "/api/saves/switch": self._json(api_save_switch(data.get("id", "")))
+        elif self.path == "/api/saves/delete": self._json(api_save_delete(data.get("id", "")))
+        elif self.path == "/api/saves/rename": self._json(api_save_rename(data.get("id", ""), data.get("name", "")))
+        elif self.path == "/api/module/save": save_module_text(data.get("text", "")); self._json({"ok": True})
+        elif self.path == "/api/module/prepare": self._json(prepare_module(load_config()))
+        elif self.path == "/api/board": save_board(data); self._json({"ok": True})
+        elif self.path == "/api/kp_persona": self._json(set_kp_persona(data.get("persona", "")))
+        else: self._json({"error": "not found"}, 404)
+
+    def log_message(self, *args): pass
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]; s.close(); return ip
+    except Exception: return None
+
+if __name__ == "__main__":
+    ensure_current_save(); load_session()
+    ip = get_local_ip()
+    print("=" * 46)
+    print("  CoC AI 跑团助手 已启动（第二十二版 v22）")
+    print(f"  电脑访问：http://localhost:{PORT}")
+    if ip: print(f"  手机访问：http://{ip}:{PORT}  (需同一WiFi)")
+    print("  关闭本窗口即退出程序")
+    print("=" * 46)
+    try: HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    except OSError as e:
+        print(f"启动失败：{e}")
+        print("通常是端口 8000 被占用。")
+        input("按回车退出...")
