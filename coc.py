@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第三十一版(v31)：服务商选择 / 拉取模型列表 / 连接测试
-# 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
+# CoC AI 跑团助手 第三十二版(v32)：模组文件导入 / 分卷生成带团手册 / 进度轮询
+# 零依赖为主：docx/epub/txt 用标准库；pdf 若装了 pypdf 就能直接读。
+# 本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
+import base64
+import io
 import json
 import os
 import random
@@ -8,10 +11,12 @@ import re
 import socket
 import time
 import uuid
+import zipfile
 import datetime
 import threading
 import urllib.request
 import urllib.error
+from html import unescape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT = int(os.environ.get("PORT", 8000))
@@ -26,6 +31,7 @@ OLD_NOTES_FILE = os.path.join(BASE_DIR, "module_notes.txt")
 
 SUMMARY_TRIGGER = 16
 KEEP_RECENT = 6
+CHUNK_SIZE = 6000
 
 SYSTEM_PROMPT = (
     "你是《克苏鲁的呼唤》(Call of Cthulhu, CoC 7版) 的守秘人(KP)，正在主持一场单人跑团。\n"
@@ -268,6 +274,12 @@ def save_module_notes(notes):
     _, mn = module_paths(sid)
     _write_text(mn, notes)
 
+def save_module_notes_for(sid, notes):
+    if not sid:
+        return
+    _, mn = module_paths(sid)
+    _write_text(mn, notes)
+
 def load_board():
     d = load_saves()
     sid = d.get("current")
@@ -330,6 +342,262 @@ def set_progress(text):
     _write_text(progress_path(sid), text)
     return {"ok": True}
 
+# ---------- 文件导入：txt / md / html / docx / epub / pdf ----------
+def decode_bytes(data):
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "big5", "utf-16", "latin-1"):
+        try:
+            return data.decode(enc)
+        except Exception:
+            continue
+    return data.decode("utf-8", "ignore")
+
+def strip_html(html_text):
+    t = re.sub(r'(?is)<(script|style).*?</\1>', ' ', html_text)
+    t = re.sub(r'(?i)<br\s*/?>', '\n', t)
+    t = re.sub(r'(?i)</(p|div|h[1-6]|li|tr)>', '\n', t)
+    t = re.sub(r'(?s)<[^>]+>', '', t)
+    t = unescape(t)
+    t = re.sub(r'[ \t]+', ' ', t)
+    t = re.sub(r'\n{3,}', '\n\n', t)
+    return t.strip()
+
+def docx_to_text(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "ignore")
+    xml = xml.replace("</w:p>", "\n").replace("<w:tab/>", "\t").replace("<w:br/>", "\n")
+    txt = re.sub(r'(?s)<[^>]+>', '', xml)
+    txt = unescape(txt)
+    txt = re.sub(r'\n{3,}', '\n\n', txt)
+    return txt.strip()
+
+def epub_to_text(data):
+    parts = []
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for n in z.namelist():
+            low = n.lower()
+            if low.endswith(".xhtml") or low.endswith(".html") or low.endswith(".htm"):
+                try:
+                    parts.append(strip_html(z.read(n).decode("utf-8", "ignore")))
+                except Exception:
+                    pass
+    return "\n\n".join([p for p in parts if p.strip()])
+
+def pdf_to_text(data):
+    try:
+        from pypdf import PdfReader
+    except Exception:
+        try:
+            from PyPDF2 import PdfReader
+        except Exception:
+            PdfReader = None
+    if PdfReader is not None:
+        reader = PdfReader(io.BytesIO(data))
+        parts = []
+        for page in reader.pages:
+            try:
+                parts.append(page.extract_text() or "")
+            except Exception:
+                parts.append("")
+        txt = "\n".join(parts).strip()
+        if txt:
+            return txt, ""
+        return "", "PDF 里没抽到文字，可能是扫描版（纯图片），需要先做 OCR。"
+    # 没有 pypdf 时的降级尝试：解压内容流，抓取括号里的文本
+    import zlib
+    chunks = []
+    try:
+        for m in re.finditer(rb'stream\r?\n(.*?)\r?\nendstream', data, re.S):
+            raw = m.group(1)
+            try:
+                dec = zlib.decompress(raw)
+            except Exception:
+                dec = raw
+            for tm in re.finditer(rb'\((?:\\.|[^\\()])*\)\s*Tj|\[(.*?)\]\s*TJ', dec, re.S):
+                seg = tm.group(0)
+                for sm in re.finditer(rb'\((?:\\.|[^\\()])*\)', seg):
+                    s = sm.group(0)[1:-1]
+                    s = s.replace(b'\\(', b'(').replace(b'\\)', b')').replace(b'\\\\', b'\\')
+                    try:
+                        chunks.append(s.decode("latin-1"))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    txt = " ".join(chunks).strip()
+    if len(txt) >= 40:
+        return txt, ""
+    return "", "读取 PDF 失败。请在电脑上运行一次：pip install pypdf  （装完重启程序，再导入 PDF）。或者把模组另存为 txt 再导入。"
+
+def import_file(filename, b64):
+    name = (filename or "file").lower()
+    try:
+        data = base64.b64decode(b64 or "")
+    except Exception:
+        return {"ok": False, "error": "文件数据损坏，请重新选择"}
+    try:
+        if name.endswith(".docx"):
+            text = docx_to_text(data)
+        elif name.endswith(".epub"):
+            text = epub_to_text(data)
+        elif name.endswith(".pdf"):
+            text, err = pdf_to_text(data)
+            if not text:
+                return {"ok": False, "error": err or "PDF 解析失败"}
+        elif name.endswith(".html") or name.endswith(".htm"):
+            text = strip_html(decode_bytes(data))
+        else:
+            text = decode_bytes(data)
+    except Exception as e:
+        return {"ok": False, "error": "解析失败：%s" % (e,)}
+    text = (text or "").strip()
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    if not text:
+        return {"ok": False, "error": "没有抽到任何文字，可能是扫描版或加密文件"}
+    return {"ok": True, "text": text, "chars": len(text), "filename": filename}
+
+# ---------- 带团手册：分卷 + 汇总 ----------
+prepare_job = {"running": False, "total": 0, "done": 0, "stage": "", "error": "", "finished": False, "result": "", "sid": ""}
+
+def split_text(text, size=CHUNK_SIZE):
+    text = (text or "").strip()
+    if not text:
+        return []
+    paras = re.split(r'\n\s*\n', text)
+    chunks = []
+    buf = ""
+    for p in paras:
+        if len(buf) + len(p) + 2 <= size:
+            buf = (buf + "\n\n" + p).strip() if buf else p
+        else:
+            if buf:
+                chunks.append(buf)
+            while len(p) > size:
+                chunks.append(p[:size])
+                p = p[size:]
+            buf = p
+    if buf:
+        chunks.append(buf)
+    return chunks or [text]
+
+def _call_cfg(cfg):
+    return {
+        "base_url": cfg.get("base_url", ""),
+        "api_key": cfg.get("api_key", ""),
+        "model": cfg.get("model", ""),
+    }
+
+def extract_chunk(cfg, part, idx, total):
+    prompt = (
+        "下面是一个 CoC 模组的第 %d/%d 部分。请只针对这一部分做结构化摘录，不要臆测后面没给出的内容。\n"
+        "按这 7 项列出：\n"
+        "1. CG原文：所有要念给玩家听的文字，必须原样照抄，用【CG】标记。\n"
+        "2. 检定：本部分的检定点，写清技能、难度、成功/失败后果，用【检定】标记。\n"
+        "3. 线索：本部分出现的线索，写清发现方式与指向。\n"
+        "4. NPC：本部分出现的 NPC，立场与掌握的信息。\n"
+        "5. 事件：关键事件与触发条件。\n"
+        "6. 地点/物品：本部分的重要地点与物品。\n"
+        "7. 真相：本部分透露的幕后真相与秘密。\n"
+        "总长控制在 900 字以内，不要 Markdown，不要表格，不要列选择题。"
+    ) % (idx, total)
+    msgs = [{"role": "system", "content": "你是 CoC 模组整理助手，只做忠实摘录，不发挥。"},
+            {"role": "user", "content": prompt + "\n\n【模组片段】\n" + part}]
+    for attempt in range(2):
+        r = call_llm(cfg, msgs)
+        r = clean_reply(r or "").strip()
+        if r and not r.startswith("⚠️"):
+            return r
+    return ""
+
+def build_manual(cfg, source, title):
+    prompt = (
+        "请根据下面的材料，整理出一份详细、可供KP全程追踪进度的带团手册。\n"
+        "材料可能是模组原文，也可能是按顺序整理好的分卷笔记。\n"
+        "【必须包含】\n"
+        "1. CG原文：所有要念给玩家听的文字，原样照抄，用【CG】标记。\n"
+        "2. 强制检定：所有检定点，用【检定】标记，写清成功/失败后果。\n"
+        "3. 线索：所有线索，注明发现方式与指向。\n"
+        "4. NPC：重要NPC、立场、掌握信息。\n"
+        "5. 关键事件与触发条件。\n"
+        "6. 可能结局及达成条件。\n"
+        "7. 【带团流程节点表】按顺序拆成节点1、节点2……每个节点写：触发条件、发生什么、可获线索、结束后玩家应处于什么状态。必须完整、不遗漏、顺序正确。\n"
+        "8. 【秘密与真相】单独一节，写幕后真相、怪物/邪教目的、玩家未知内幕。\n"
+        "总长控制在 3000 字以内。不要 Markdown，不要表格。"
+    )
+    if len(source) > 14000:
+        source = source[:14000] + "\n（材料过长，已截断）"
+    msgs = [{"role": "system", "content": "你是CoC跑团的备团助手，擅长把长模组整理成KP可照着跑、可追踪进度的流程手册。"},
+            {"role": "user", "content": "【材料】\n" + source + "\n\n" + prompt}]
+    r = call_llm(cfg, msgs)
+    return clean_reply(r or "").strip()
+
+def run_prepare_job(cfg, text, sid, title):
+    global prepare_job
+    try:
+        chunks = split_text(text)
+        prepare_job.update(running=True, total=max(1, len(chunks)), done=0, stage="准备中", error="", finished=False, result="", sid=sid)
+        if len(chunks) <= 1:
+            prepare_job["stage"] = "正在通读模组生成手册"
+            manual = build_manual(cfg, text, title)
+            if not manual or manual.startswith("⚠️"):
+                prepare_job["error"] = manual or "生成失败"
+                prepare_job["finished"] = True
+                return
+        else:
+            notes = []
+            for i, ch in enumerate(chunks):
+                prepare_job["stage"] = "正在整理第 %d/%d 段" % (i + 1, len(chunks))
+                n = extract_chunk(cfg, ch, i + 1, len(chunks))
+                if n:
+                    notes.append("【第%d段】\n%s" % (i + 1, n))
+                prepare_job["done"] = i + 1
+            if not notes:
+                prepare_job["error"] = "所有分段都整理失败，请检查模型/网络后重试"
+                prepare_job["finished"] = True
+                return
+            prepare_job["stage"] = "正在汇总成带团手册"
+            manual = build_manual(cfg, "\n\n".join(notes), title)
+            if not manual or manual.startswith("⚠️"):
+                manual = "（汇总步骤失败，以下是各段整理结果，可直接使用）\n\n" + "\n\n".join(notes)
+        save_module_notes_for(sid, manual)
+        prepare_job["result"] = manual
+        prepare_job["finished"] = True
+    except Exception as e:
+        prepare_job["error"] = str(e)
+        prepare_job["finished"] = True
+    finally:
+        prepare_job["running"] = False
+
+def start_prepare():
+    global prepare_job
+    if prepare_job.get("running"):
+        return {"ok": False, "error": "已经有一个生成任务在跑，等它结束再点"}
+    d = load_saves()
+    sid = d.get("current")
+    mt, mn = module_paths(sid) if sid else ("", "")
+    text = _read_text(mt)
+    if not text.strip():
+        return {"ok": False, "error": "请先粘贴或导入模组文本"}
+    cfg = load_config()
+    if not cfg.get("base_url") or not cfg.get("api_key") or not cfg.get("model"):
+        return {"ok": False, "error": "请先配置好接口地址、密钥、模型名"}
+    prepare_job = {"running": False, "total": 0, "done": 0, "stage": "启动中", "error": "", "finished": False, "result": "", "sid": sid}
+    t = threading.Thread(target=run_prepare_job, args=(dict(cfg), text, sid, ""), daemon=True)
+    t.start()
+    return {"ok": True, "chunks": len(split_text(text))}
+
+def prepare_status():
+    return {
+        "running": prepare_job.get("running", False),
+        "total": prepare_job.get("total", 0),
+        "done": prepare_job.get("done", 0),
+        "stage": prepare_job.get("stage", ""),
+        "error": prepare_job.get("error", ""),
+        "finished": prepare_job.get("finished", False),
+        "result": prepare_job.get("result", ""),
+    }
+
+# ---------- 手动维护进度（保留接口，UI 不再用） ----------
 def update_progress_auto(cfg):
     try:
         notes = load_module()["notes"].strip()
@@ -703,33 +971,6 @@ def summarize(cfg):
         session["summary"] = new_summary
         session["recent"] = session["recent"][-KEEP_RECENT:]
         save_session()
-
-def prepare_module(cfg):
-    text = load_module()["text"]
-    if not text.strip():
-        return {"ok": False, "error": "请先粘贴模组文本并保存。"}
-    if len(text) > 25000:
-        text = text[:25000] + "\n（模组过长，已截断）"
-    prompt = (
-        "请通读以下模组文本，生成一份详细、可供KP全程追踪进度的带团手册。\n"
-        "【生成要求，非常重要】\n"
-        "1. CG原文：模组中所有「读给玩家听」的场景描述、开场白、结尾文字，必须【原样照抄】，用【CG】标记，绝对不要改写、删减或概括。\n"
-        "2. 强制检定：列出模组中所有明确要求的检定点，用【检定】标记，写清成功/失败分别意味着什么。\n"
-        "3. 线索：列出所有线索，注明玩家需要做什么、过什么检定才能发现，以及这条线索指向哪里。\n"
-        "4. NPC：列出重要NPC、他们的立场、掌握的信息、可能的反应。\n"
-        "5. 关键事件与触发条件。\n"
-        "6. 可能的结局，以及达成各个结局的条件。\n"
-        "7. 【带团流程节点表】按时间顺序把整个模组拆成「节点1、节点2、节点3……」，每个节点必须包含：进入该节点的触发条件、该节点会发生什么、玩家可以获得的线索或信息、该节点结束后玩家应当处于什么状态。这是KP判断进度用的骨架，必须完整、按顺序、不遗漏。\n"
-        "8. 【秘密与真相】单独列出一节，写清幕后的真相、怪物/邪教的真实目的、玩家目前还不知道的内幕。这一节只给KP看。\n"
-        "【优先级】CG原文最优先保留。总长控制在2500字以内。不要用Markdown格式，不要用表格。"
-    )
-    msgs = [{"role": "system", "content": "你是CoC跑团的备团助手，擅长把模组整理成KP可照着跑、可追踪进度的流程手册。"},
-            {"role": "user", "content": "模组文本如下：\n" + text + "\n\n" + prompt}]
-    notes = call_llm(cfg, msgs)
-    if notes and not notes.startswith("⚠️"):
-        save_module_notes(notes)
-        return {"ok": True, "notes": notes}
-    return {"ok": False, "error": notes or "生成失败"}
 
 def load_partner():
     if os.path.exists(PARTNER_FILE):
@@ -1143,7 +1384,7 @@ def call_llm(cfg, messages):
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key})
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=240) as resp:
             result = json.loads(resp.read().decode("utf-8"))
         return result["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
@@ -1262,7 +1503,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v31</title>
+<title>CoC AI 跑团助手 v32</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#ffffff; --soft:#f6f6f6; --line:#ececec; --text:#111111; --dim:#8e8e8e;
@@ -1407,8 +1648,13 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .module-step textarea{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:11px 13px;border-radius:12px;font-size:13px;resize:vertical;outline:none;font-family:inherit;line-height:1.7;height:130px}
   .module-step select{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;outline:none;font-family:inherit}
   .module-step button{background:var(--accent);color:#fff;border:none;padding:9px 18px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit;margin-top:12px}
+  .module-step button:disabled{opacity:.5;cursor:default}
   body.skin-ins .module-step>button{background-image:var(--ins)}
+  .module-step .ghost{background:none;color:#555;border:1px solid var(--line);margin-right:8px}
   #moduleNotes,#moduleProgress{margin-top:10px;white-space:pre-wrap;font-size:13px;line-height:1.8;background:var(--soft);border-radius:12px;padding:12px 14px;min-height:60px;max-height:420px;overflow-y:auto;word-break:break-word}
+  .importinfo{font-size:11px;color:var(--dim);margin-top:8px;line-height:1.7}
+  .progressbar{height:6px;border-radius:3px;background:var(--line);margin-top:10px;overflow:hidden}
+  .progressbar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
   #partnerSaveBtn,#btnSaveKpPersona{background:var(--accent);color:#fff;border:none;padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
   body.skin-ins #partnerSaveBtn,body.skin-ins #btnSaveKpPersona{background-image:var(--ins)}
   .btn-secondary{background:none;color:#555;border:1px solid var(--line);padding:10px 18px;border-radius:20px;cursor:pointer;font-size:13px;margin-top:10px;font-family:inherit}
@@ -1632,8 +1878,23 @@ HTML_PAGE = r'''<!DOCTYPE html>
     <div id="moduleView">
       <div class="module-panel">
         <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:12px;font-weight:400"></span></h2>
-        <div class="module-step"><label>① 把模组全文粘贴到这里（当前存档专属）</label><textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea><button id="btnSaveModule">保存模组</button></div>
-        <div class="module-step"><label>② 让 AI 通读模组，生成 KP 带团手册</label><button id="btnPrepareModule">生成带团手册</button><div id="moduleNotes">（还没有带团手册）</div></div>
+        <div class="module-step">
+          <label>① 导入模组文件（pdf / txt / docx / epub），或者直接粘贴</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ghost" id="btnImportFile" type="button">选择文件导入</button>
+            <input type="file" id="moduleFile" accept=".pdf,.txt,.md,.docx,.epub,.html,.htm,text/plain,application/pdf" style="display:none">
+          </div>
+          <div class="importinfo" id="importInfo">支持 .pdf（需要 pypdf，见下方说明）、.txt、.docx、.epub。导入后会填进下面的框，可直接编辑。</div>
+          <textarea id="moduleText" placeholder="粘贴模组文本，或点上面的「选择文件导入」..." style="height:180px;margin-top:10px"></textarea>
+          <button id="btnSaveModule">保存模组</button>
+        </div>
+        <div class="module-step">
+          <label>② 生成 KP 带团手册（长模组会自动分卷整理）</label>
+          <button id="btnPrepareModule">生成带团手册</button>
+          <div class="progressbar"><i id="prepBar"></i></div>
+          <div id="moduleNotes">（还没有带团手册）</div>
+          <p class="importinfo">PDF 导入失败时，在电脑上执行一次 <code>pip install pypdf</code> 再重启程序即可。扫描版 PDF 是图片，需要先 OCR 或转成 txt。</p>
+        </div>
         <div class="module-step">
           <label>③ 当前进度 · 由 KP 自己维护</label>
           <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">每轮回复后 KP 会在后台自动更新这段进度，你不用手动写。它只会给 KP 看，用来避免跳步、倒退或重复剧情。</p>
@@ -1731,7 +1992,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
           <h3>一、第一次使用，按这个顺序来</h3>
           <p>1. 点右上角齿轮。先在上面的「服务商」里选 DeepSeek 或 OpenAI，地址会自动填好；填密钥，点「拉取模型」选一个模型，再点「测试连接」确认通了，保存。</p>
           <p>2. 去「角色卡」新建一张调查员卡。填完属性后选职业，点「填入技能基础值」，再分配技能点。</p>
-          <p>3. 去「模组」粘贴整篇模组，保存，再点「生成带团手册」，等 AI 读完。</p>
+          <p>3. 去「模组」导入模组文件（pdf/txt/docx/epub）或直接粘贴，保存，再点「生成带团手册」。长模组会自动分卷整理，进度条会走。</p>
           <p>4. 回到「跑团」，描述你的行动，按 Enter 发送，点右下角 ▶ 让 KP 回复。</p>
         </div>
         <div class="module-step">
@@ -1769,16 +2030,16 @@ HTML_PAGE = r'''<!DOCTYPE html>
           <p><b>角色卡</b>：你的调查员。属性、技能、HP/MP/SAN、武器、背景。</p>
           <p><b>调查板</b>：你自己的笔记，只有你能看，KP 看不到。</p>
           <p><b>记忆</b>：玩家已知情报 + KP 秘密记忆，两份都会给 KP，让它既不忘设定也不剧透。</p>
-          <p><b>模组</b>：粘模组、生成带团手册；进度由 KP 自动维护，你不用管。</p>
+          <p><b>模组</b>：导入/粘贴模组、分卷生成带团手册；进度由 KP 自动维护。</p>
           <p><b>KP人设</b>：设定 KP 说话风格，全局共用。</p>
           <p><b>伙伴</b>：让另一个 AI 扮演队友，和你一起调查。</p>
           <p><b>存档/团</b>：每个团独立记忆和模组，可导出备份。</p>
           <p><b>外观</b>：主题、字体、气泡、配色、背景图。</p>
         </div>
         <div class="module-step">
-          <h3>五、几个小技巧</h3>
-          <p>· <b>长按消息</b>（电脑右键）可以编辑、删除、重新 roll、把内容记进调查板。</p>
-          <p>· 输入框左边 <b>🎭</b> 让伙伴说话，<b>盾牌</b> 打开状态/战斗面板，手机上是「＋」菜单里。</p>
+          <h3>五、常见问题</h3>
+          <p>· PDF 导入没反应：先在电脑上执行 <code>pip install pypdf</code>，再重启程序。扫描版 PDF 是图，需要 OCR 或转 txt。</p>
+          <p>· 生成手册很慢：长模组会分成多段依次整理，进度条走到 100 才是完成，中途别关窗口。</p>
           <p>· 云部署前一定先「导出全部备份」，免费层重新部署会清档。</p>
         </div>
       </div>
@@ -1833,6 +2094,7 @@ let board = {clues:[], npcs:[], goals:[], places:[]};
 let combat = {round:1, turnIndex:0, participants:[]};
 let partnerCfg = {enabled:false, char_id:'', persona:''};
 let lastKpIdx = -1;
+let prepTimer = null;
 
 const chatEl = document.getElementById('chat');
 const input = document.getElementById('input');
@@ -2137,7 +2399,6 @@ document.getElementById('btnResetSide').onclick = resetTeam;
 document.getElementById('btnResetDrawer').onclick = resetTeam;
 document.getElementById('btnSetup').onclick = () => { const s = document.getElementById('setup'); s.style.display = s.style.display==='none' ? 'block' : 'none'; };
 
-/* ===== 设置：服务商 / 拉模型 / 测连接 ===== */
 function gotoSaveCfg() {
   return fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
     base_url: document.getElementById('cfgUrl').value.trim(),
@@ -2178,20 +2439,12 @@ document.getElementById('btnFetchModels').onclick = async () => {
 };
 document.getElementById('btnTestConn').onclick = async () => {
   const st = document.getElementById('connStatus');
-  const base_url = document.getElementById('cfgUrl').value.trim();
-  const api_key = document.getElementById('cfgKey').value.trim();
-  const model = document.getElementById('cfgModel').value.trim();
   st.className = 'connstatus'; st.textContent = '正在测试连接…（最多 30 秒）';
   try {
-    const r = await fetch('/api/test_conn', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({base_url: base_url, api_key: api_key, model: model})});
+    const r = await fetch('/api/test_conn', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({base_url: document.getElementById('cfgUrl').value.trim(), api_key: document.getElementById('cfgKey').value.trim(), model: document.getElementById('cfgModel').value.trim()})});
     const d = await r.json();
-    if (d.ok) {
-      st.className = 'connstatus ok';
-      st.textContent = '连接成功 · ' + (d.latency || 0) + 'ms · ' + d.model + (d.sample ? ' · 回复：' + d.sample : '');
-    } else {
-      st.className = 'connstatus err';
-      st.textContent = '连接失败：' + (d.error || '未知错误');
-    }
+    if (d.ok) { st.className = 'connstatus ok'; st.textContent = '连接成功 · ' + (d.latency || 0) + 'ms · ' + d.model + (d.sample ? ' · 回复：' + d.sample : ''); }
+    else { st.className = 'connstatus err'; st.textContent = '连接失败：' + (d.error || '未知错误'); }
   } catch (e) {
     st.className = 'connstatus err'; st.textContent = '连接失败：' + e;
   }
@@ -2502,9 +2755,86 @@ chatEl.addEventListener('contextmenu', (e) => { const row = e.target.closest('.m
 async function loadPartnerGlobal() { const r = await fetch('/api/partner'); partnerCfg = await r.json(); }
 async function loadPartner() { await loadPartnerGlobal(); document.getElementById('partnerEnabled').value = partnerCfg.enabled ? '1' : '0'; const sel = document.getElementById('partnerChar'); sel.innerHTML = ''; charsData.characters.forEach(c => { const opt = document.createElement('option'); opt.value = c.id; opt.textContent = ((c.info && c.info.name) || '（未命名）') + (c.id === charsData.current ? '（当前玩家卡）' : ''); sel.appendChild(opt); }); sel.value = partnerCfg.char_id || ''; document.getElementById('partnerPersona').value = partnerCfg.persona || ''; }
 document.getElementById('partnerSaveBtn').onclick = async () => { const p = { enabled: document.getElementById('partnerEnabled').value === '1', char_id: document.getElementById('partnerChar').value, persona: document.getElementById('partnerPersona').value }; await fetch('/api/partner', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(p)}); partnerCfg = p; alert('伙伴设置已保存'); };
-async function loadModule() { const r = await fetch('/api/module'); const m = await r.json(); document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）'; try { const pr = await fetch('/api/progress'); const pd = await pr.json(); document.getElementById('moduleProgress').textContent = pd.text || '（还没有进度记录。生成带团手册、正式开始跑团后，KP 会自动记录。）'; } catch(e) {} try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {} }
+
+/* ===== 模组导入 / 分卷生成 ===== */
+document.getElementById('btnImportFile').onclick = () => document.getElementById('moduleFile').click();
+document.getElementById('moduleFile').onchange = async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const info = document.getElementById('importInfo');
+  info.textContent = '正在读取 ' + file.name + ' …';
+  const reader = new FileReader();
+  reader.onload = async (ev) => {
+    const dataUrl = ev.target.result || '';
+    const b64 = dataUrl.indexOf(',') >= 0 ? dataUrl.split(',')[1] : dataUrl;
+    try {
+      const r = await fetch('/api/module/import', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({filename: file.name, data: b64})});
+      const d = await r.json();
+      if (!d.ok) { info.textContent = '导入失败：' + (d.error || '未知错误'); return; }
+      const ta = document.getElementById('moduleText');
+      if (ta.value.trim() && !confirm('文本框里已经有内容，导入的文本会覆盖它。继续吗？')) { info.textContent = '已取消导入。'; return; }
+      ta.value = d.text;
+      info.textContent = '已导入「' + d.filename + '」，共 ' + d.chars + ' 字。记得点下面的「保存模组」。';
+    } catch (err) {
+      info.textContent = '导入失败：' + err;
+    }
+  };
+  reader.readAsDataURL(file);
+  e.target.value = '';
+};
+function startPrepPoll() {
+  clearTimeout(prepTimer);
+  prepTimer = setTimeout(pollPrep, 1200);
+}
+async function pollPrep() {
+  const notesEl = document.getElementById('moduleNotes');
+  const bar = document.getElementById('prepBar');
+  const btn = document.getElementById('btnPrepareModule');
+  try {
+    const r = await fetch('/api/module/prepare_status');
+    const d = await r.json();
+    if (d.running) {
+      btn.disabled = true;
+      const pct = d.total > 1 ? Math.round(d.done / d.total * 100) : 5;
+      bar.style.width = Math.max(5, pct) + '%';
+      notesEl.textContent = (d.stage || '生成中') + (d.total > 1 ? '（' + d.done + '/' + d.total + '）' : '') + '…';
+      startPrepPoll();
+      return;
+    }
+    btn.disabled = false;
+    bar.style.width = '100%';
+    if (d.error) {
+      notesEl.textContent = '生成失败：' + d.error;
+    } else if (d.result) {
+      notesEl.textContent = d.result;
+    } else {
+      notesEl.textContent = '（没有拿到内容）';
+    }
+  } catch (e) {
+    btn.disabled = false;
+    notesEl.textContent = '轮询失败：' + e;
+  }
+}
+document.getElementById('btnPrepareModule').onclick = async () => {
+  const btn = document.getElementById('btnPrepareModule');
+  const notesEl = document.getElementById('moduleNotes');
+  btn.disabled = true;
+  notesEl.textContent = '正在准备…';
+  document.getElementById('prepBar').style.width = '3%';
+  const r = await fetch('/api/module/prepare_start', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const d = await r.json();
+  if (!d.ok) { notesEl.textContent = '启动失败：' + (d.error || '未知错误'); btn.disabled = false; return; }
+  notesEl.textContent = '已开始，共 ' + (d.chunks || 1) + ' 段，正在整理第 1 段…';
+  startPrepPoll();
+};
+async function loadModule() {
+  const r = await fetch('/api/module'); const m = await r.json();
+  document.getElementById('moduleText').value = m.text || '';
+  document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）';
+  try { const pr = await fetch('/api/progress'); const pd = await pr.json(); document.getElementById('moduleProgress').textContent = pd.text || '（还没有进度记录。生成带团手册、正式开始跑团后，KP 会自动记录。）'; } catch(e) {}
+  try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {}
+  try { const st = await fetch('/api/module/prepare_status'); const sd = await st.json(); if (sd.running || sd.result) { pollPrep(); } } catch(e) {}
+}
 document.getElementById('btnSaveModule').onclick = async () => { const text = document.getElementById('moduleText').value; await fetch('/api/module/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); alert('模组已保存到当前团'); };
-document.getElementById('btnPrepareModule').onclick = async () => { document.getElementById('moduleNotes').textContent = '正在生成带团手册...'; const r = await fetch('/api/module/prepare', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (data.ok) { document.getElementById('moduleNotes').textContent = data.notes; alert('已生成'); } else { document.getElementById('moduleNotes').textContent = '生成失败：' + (data.error || '未知错误'); } };
 document.getElementById('btnRefreshProgress').onclick = async () => {
   const box = document.getElementById('moduleProgress');
   const old = box.textContent;
@@ -2514,6 +2844,7 @@ document.getElementById('btnRefreshProgress').onclick = async () => {
   box.textContent = data.text || old;
   if (!data.ok && data.error) alert(data.error);
 };
+
 async function loadSaves() {
   const r = await fetch('/api/saves'); const data = await r.json();
   const el = document.getElementById('saveList'); el.innerHTML = '';
@@ -2585,6 +2916,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/session": self._json({"summary": session.get("summary", ""), "recent": session.get("recent", [])})
         elif self.path == "/api/saves": self._json(api_saves_list())
         elif self.path == "/api/module": self._json(load_module())
+        elif self.path == "/api/module/prepare_status": self._json(prepare_status())
         elif self.path == "/api/progress": self._json(get_progress())
         elif self.path == "/api/memory": self._json(get_memory())
         elif self.path == "/api/partner": self._json(load_partner())
@@ -2613,7 +2945,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/saves/delete": self._json(api_save_delete(data.get("id", "")))
         elif self.path == "/api/saves/rename": self._json(api_save_rename(data.get("id", ""), data.get("name", "")))
         elif self.path == "/api/module/save": save_module_text(data.get("text", "")); self._json({"ok": True})
-        elif self.path == "/api/module/prepare": self._json(prepare_module(load_config()))
+        elif self.path == "/api/module/import": self._json(import_file(data.get("filename", ""), data.get("data", "")))
+        elif self.path == "/api/module/prepare_start": self._json(start_prepare())
         elif self.path == "/api/progress": self._json(set_progress(data.get("text", "")))
         elif self.path == "/api/progress/refresh": self._json(refresh_progress_now(load_config()))
         elif self.path == "/api/memory": self._json(set_memory(data.get("kp"), data.get("pl")))
@@ -2637,7 +2970,7 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第三十一版 v31）")
+    print("  CoC AI 跑团助手 已启动（第三十二版 v32）")
     print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
