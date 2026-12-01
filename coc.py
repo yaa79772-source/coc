@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第二十二版(v22)：模组绑定可见 + KP人设独立页
-# 零依赖，只用 Python 标准库。双击 启动.bat 运行。
+# CoC AI 跑团助手 第二十三版(v23)：移动端UI + PWA可安装 + 完整备份/恢复
+# 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
 import random
@@ -55,7 +55,6 @@ SKILLS_LIST = [
 SKILL_ALIASES = {"侦察":"侦查","图书馆使用":"图书馆","魅惑":"取悦","巧手":"妙手","斗殴":"格斗","手枪":"射击","步枪":"射击","霰弹枪":"射击"}
 ATTR_NAMES = {"力量":"STR","体质":"CON","体型":"SIZ","敏捷":"DEX","外貌":"APP","智力":"INT","意志":"POW","教育":"EDU","幸运":"LUCK"}
 ATTR_ABBR = {"STR":"STR","CON":"CON","SIZ":"SIZ","DEX":"DEX","APP":"APP","INT":"INT","POW":"POW","EDU":"EDU","LUCK":"LUCK"}
-
 TI_TABLE = {1:"失忆：调查员忘记刚刚发生的事，可能用虚假记忆填补",2:"假性残疾：出现心因性的失明、失聪或肢体瘫痪",3:"暴力倾向：无差别攻击周围的一切",4:"偏执：坚信所有人都在密谋害自己",5:"重要之人：把某人当作生命中最重要的人，试图接近或保护",6:"昏厥：失去意识",7:"逃避行为：不顾一切逃离现场",8:"歇斯底里：大笑、大哭或尖叫",9:"恐惧：对当前威胁产生恐惧症",10:"狂躁：出现某种躁狂行为"}
 LI_TABLE = {1:"失忆：调查员失去一段记忆",2:"偷窃癖：无法控制偷窃的冲动",3:"偏执：坚信有人要害自己",4:"重度恐惧症：对某物产生严重恐惧",5:"幻觉：看到或听到不存在的东西",6:"自大狂：相信自己无所不能",7:"社交恐惧：害怕与人接触",8:"躁狂/强迫症：反复的强迫行为",9:"杀人倾向：产生杀人的冲动",10:"谵妄/神游：意识模糊或出现第二人格"}
 
@@ -381,13 +380,75 @@ def api_export():
         content = m.get("content", "")
         role = m.get("role", "")
         if role == "user":
-            if content.startswith("【"):
-                lines.append(content)
-            else:
-                lines.append("【玩家】" + content)
+            lines.append(content if content.startswith("【") else "【玩家】" + content)
         else:
             lines.append("【KP】" + content)
     return {"text": "\n".join(lines)}
+
+def build_backup():
+    d = load_saves()
+    backup = {
+        "app": "coc-kp", "version": 1, "exported": now_str(),
+        "config": load_config(), "partner": load_partner(),
+        "characters": load_chars(), "saves": d,
+        "modules": {}, "boards": {},
+    }
+    for s in d.get("saves", []):
+        sid = s["id"]
+        mt, mn = module_paths(sid)
+        text = ""
+        notes = ""
+        try:
+            if os.path.exists(mt):
+                with open(mt, "r", encoding="utf-8") as f:
+                    text = f.read()
+            if os.path.exists(mn):
+                with open(mn, "r", encoding="utf-8") as f:
+                    notes = f.read()
+        except Exception:
+            pass
+        backup["modules"][sid] = {"text": text, "notes": notes}
+        bp = board_path(sid)
+        if os.path.exists(bp):
+            try:
+                with open(bp, "r", encoding="utf-8") as f:
+                    backup["boards"][sid] = json.load(f)
+            except Exception:
+                pass
+    return backup
+
+def restore_backup(backup):
+    if not isinstance(backup, dict):
+        return {"ok": False, "error": "备份文件格式不正确"}
+    try:
+        if isinstance(backup.get("config"), dict):
+            save_config(backup["config"])
+        if isinstance(backup.get("partner"), dict):
+            save_partner(backup["partner"])
+        if isinstance(backup.get("characters"), dict):
+            save_chars(backup["characters"])
+        d = backup.get("saves")
+        if isinstance(d, dict) and "saves" in d:
+            save_saves(d)
+            modules = backup.get("modules", {}) or {}
+            boards = backup.get("boards", {}) or {}
+            for s in d.get("saves", []):
+                sid = s["id"]
+                mod = modules.get(sid)
+                if isinstance(mod, dict):
+                    mt, mn = module_paths(sid)
+                    with open(mt, "w", encoding="utf-8") as f:
+                        f.write(mod.get("text", "") or "")
+                    with open(mn, "w", encoding="utf-8") as f:
+                        f.write(mod.get("notes", "") or "")
+                bd = boards.get(sid)
+                if isinstance(bd, dict):
+                    with open(board_path(sid), "w", encoding="utf-8") as f:
+                        json.dump(bd, f, ensure_ascii=False, indent=2)
+        load_session()
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 def get_kp_persona():
     cfg = load_config()
@@ -952,155 +1013,180 @@ def kp_reroll(cfg):
     save_session()
     return reply
 
+MANIFEST_JSON = {
+    "name": "CoC 跑团助手", "short_name": "CoC跑团",
+    "start_url": "/", "display": "standalone",
+    "background_color": "#12100e", "theme_color": "#12100e",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}],
+}
+SW_JS = "self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>self.clients.claim());self.addEventListener('fetch',e=>{});"
+ICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+            '<rect width="512" height="512" rx="110" fill="#12100e"/>'
+            '<text x="256" y="352" font-size="300" text-anchor="middle" fill="#b8860b" font-family="serif">🐙</text></svg>')
+
 # ================= 前端 =================
 HTML_PAGE = r'''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>CoC AI 跑团助手 v22</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#12100e">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CoC跑团">
+<title>CoC AI 跑团助手 v23</title>
 <style>
   :root { --bg:#12100e; --panel:#1c1916; --line:#2e2a25; --text:#e8e0d5; --dim:#9a9086; --accent:#b8860b;
     --font-size:15px; --font-family:"Microsoft YaHei",system-ui,sans-serif; --line-height:1.7;
     --user-bubble:#3a2f1e; --kp-bubble:#1c1916; --partner-bubble:#1e2a2a;
     --user-text:#e8e0d5; --kp-text:#e8e0d5; --partner-text:#e8e0d5;
-    --bubble-radius:10px; --msg-width:85%; --msg-gap:12px; }
-  * { box-sizing:border-box; margin:0; padding:0; }
+    --bubble-radius:18px; --msg-width:85%; --msg-gap:12px; }
+  * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
   body { background:var(--bg); color:var(--text); font-family:var(--font-family); height:100vh; display:flex; flex-direction:column; }
   header { background:var(--panel); border-bottom:1px solid var(--line); padding:10px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .brand { display:flex; align-items:center; gap:10px; min-width:0; }
   .brand h1 { font-size:16px; color:var(--accent); white-space:nowrap; }
   .brand .team { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:40vw; }
-  .hmenu button, .hdbtns button { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:7px 12px; border-radius:6px; cursor:pointer; font-size:15px; }
+  .hdbtns button { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:7px 12px; border-radius:10px; cursor:pointer; font-size:15px; }
   #drawerMask { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:150; }
-  #drawer { position:fixed; top:0; left:0; bottom:0; width:220px; background:var(--panel); border-right:1px solid var(--line); z-index:160; transform:translateX(-100%); transition:transform .2s; padding:16px 12px; overflow-y:auto; }
+  #drawer { position:fixed; top:0; left:0; bottom:0; width:230px; background:var(--panel); border-right:1px solid var(--line); z-index:160; transform:translateX(-100%); transition:transform .22s; padding:18px 12px; overflow-y:auto; }
   #drawer.open { transform:translateX(0); }
-  #drawer h3 { font-size:13px; color:var(--dim); margin:4px 4px 12px; }
-  #drawer button { display:block; width:100%; text-align:left; background:var(--bg); color:var(--text); border:1px solid var(--line); padding:11px 14px; border-radius:8px; cursor:pointer; font-size:15px; margin-bottom:8px; }
+  #drawer h3 { font-size:13px; color:var(--dim); margin:4px 4px 14px; }
+  #drawer button { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:var(--bg); color:var(--text); border:1px solid var(--line); padding:12px 14px; border-radius:12px; cursor:pointer; font-size:15px; margin-bottom:9px; }
   #drawer button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
   #setup { background:var(--panel); border-bottom:1px solid var(--line); padding:14px; display:none; }
   #setup label { display:block; font-size:13px; color:var(--dim); margin:8px 0 4px; }
-  #setup input { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:6px; font-size:14px; }
-  #setup button.save { margin-top:12px; background:var(--accent); color:#fff; border:none; padding:10px 18px; border-radius:6px; cursor:pointer; }
+  #setup input { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; font-size:14px; }
+  #setup button.save { margin-top:12px; background:var(--accent); color:#fff; border:none; padding:10px 18px; border-radius:10px; cursor:pointer; }
   #setup .tip { margin-top:10px; font-size:12px; color:var(--dim); line-height:1.7; }
   #chatView { flex:1; display:flex; flex-direction:column; min-height:0; }
-  #chat { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:var(--msg-gap); }
+  #chat { flex:1; overflow-y:auto; padding:16px 14px; display:flex; flex-direction:column; gap:var(--msg-gap); }
   .msg-row { display:flex; align-items:flex-end; gap:4px; }
   .msg-row.user { flex-direction:row-reverse; align-self:flex-end; max-width:var(--msg-width); }
   .msg-row.kp, .msg-row.partner { align-self:flex-start; max-width:var(--msg-width); }
-  .msg { padding:10px 14px; border-radius:var(--bubble-radius); line-height:var(--line-height); font-size:var(--font-size); white-space:pre-wrap; word-break:break-word; }
-  .msg.user { background:var(--user-bubble); color:var(--user-text); }
-  .msg.kp { background:var(--kp-bubble); color:var(--kp-text); border:1px solid var(--line); }
-  .msg.partner { background:var(--partner-bubble); color:var(--partner-text); border:1px solid #2a6a6a; }
+  .msg { padding:11px 15px; border-radius:var(--bubble-radius); line-height:var(--line-height); font-size:var(--font-size); white-space:pre-wrap; word-break:break-word; }
+  .msg.user { background:var(--user-bubble); color:var(--user-text); border-bottom-right-radius:6px; }
+  .msg.kp { background:var(--kp-bubble); color:var(--kp-text); border:1px solid var(--line); border-bottom-left-radius:6px; }
+  .msg.partner { background:var(--partner-bubble); color:var(--partner-text); border:1px solid #2a6a6a; border-bottom-right-radius:6px; }
   .msg.sys { align-self:center; color:var(--dim); font-size:13px; }
   .msg.typing { align-self:flex-start; color:var(--dim); font-style:italic; background:transparent; }
   .pin-btn { background:transparent; border:none; color:var(--dim); cursor:pointer; font-size:14px; opacity:0.4; padding:2px; flex-shrink:0; }
   .pin-btn:hover { opacity:1; }
   footer { background:var(--panel); border-top:1px solid var(--line); padding:10px; }
   #inputRow { display:flex; gap:8px; }
-  #input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:12px; border-radius:8px; font-size:15px; resize:none; height:52px; }
-  #send { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:0 18px; border-radius:8px; font-size:15px; cursor:pointer; }
+  #input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:12px; border-radius:14px; font-size:16px; resize:none; height:52px; }
+  #send { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:0 18px; border-radius:14px; font-size:15px; cursor:pointer; }
   .action-row { display:flex; gap:8px; margin-top:8px; }
-  .action-row #btnKpReply { flex:1; background:var(--accent); color:#fff; border:none; padding:12px; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer; }
-  .action-row .icon-btn { width:52px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; font-size:19px; cursor:pointer; }
+  .action-row #btnKpReply { flex:1; background:var(--accent); color:#fff; border:none; padding:13px; border-radius:14px; font-size:16px; font-weight:bold; cursor:pointer; }
+  .action-row .icon-btn { width:54px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:14px; font-size:20px; cursor:pointer; }
   #help { font-size:12px; color:var(--dim); margin-top:6px; text-align:center; }
   #charView, #partnerView, #moduleView, #saveView, #appearanceView, #boardView, #kppersonaView { flex:1; display:none; overflow-y:auto; padding:16px; }
   .char-wrap { display:flex; height:100%; }
   .char-side { width:200px; background:var(--panel); border-right:1px solid var(--line); padding:12px; overflow-y:auto; flex-shrink:0; }
   .char-side h3 { font-size:13px; color:var(--dim); margin-bottom:8px; }
-  .char-item { padding:8px 10px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; cursor:pointer; font-size:14px; }
+  .char-item { padding:9px 11px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; cursor:pointer; font-size:14px; }
   .char-item.current { border-color:var(--accent); color:var(--accent); }
-  .char-side button { width:100%; background:var(--bg); color:var(--text); border:1px dashed var(--line); padding:8px; border-radius:6px; cursor:pointer; margin-top:4px; }
+  .char-side button { width:100%; background:var(--bg); color:var(--text); border:1px dashed var(--line); padding:8px; border-radius:10px; cursor:pointer; margin-top:4px; }
   .char-main { flex:1; overflow-y:auto; padding:16px; }
   .char-panel { display:none; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
   .card h2 { font-size:15px; color:var(--accent); margin-bottom:10px; border-bottom:1px solid var(--line); padding-bottom:6px; }
   .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
   .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
   .field label { display:block; font-size:12px; color:var(--dim); margin-bottom:3px; }
-  .field input, .field select, .field textarea { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:6px; font-size:14px; }
+  .field input, .field select, .field textarea { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:9px; font-size:14px; }
   .field textarea { min-height:56px; resize:vertical; }
   .derived { display:flex; gap:8px; flex-wrap:wrap; }
-  .derived .dv { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px 12px; font-size:13px; }
+  .derived .dv { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:8px 12px; font-size:13px; }
   .derived .dv b { color:var(--accent); }
   .stepper { display:flex; align-items:center; gap:4px; }
   .stepper input { flex:1; text-align:center; }
-  .step { width:26px; height:26px; background:var(--bg); border:1px solid var(--line); color:var(--accent); border-radius:5px; cursor:pointer; font-size:15px; line-height:1; flex-shrink:0; }
+  .step { width:28px; height:28px; background:var(--bg); border:1px solid var(--line); color:var(--accent); border-radius:8px; cursor:pointer; font-size:15px; line-height:1; flex-shrink:0; }
   .skillgrid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-  .skillrow { display:flex; align-items:center; gap:3px; font-size:13px; border:1px solid var(--line); border-radius:5px; padding:3px 5px; }
+  .skillrow { display:flex; align-items:center; gap:3px; font-size:13px; border:1px solid var(--line); border-radius:8px; padding:3px 5px; }
   .skillrow.occ { border-color:var(--accent); }
   .skillrow .sn { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .skillrow .st { color:var(--accent); }
-  .skillrow input { width:38px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:2px; border-radius:4px; text-align:center; }
+  .skillrow input { width:38px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:2px; border-radius:6px; text-align:center; }
   .wrow { display:flex; gap:6px; margin-bottom:6px; }
-  .wrow input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:7px; border-radius:6px; font-size:13px; }
-  .wrow button { background:#5a2a2a; color:#fff; border:none; border-radius:6px; padding:0 10px; cursor:pointer; }
+  .wrow input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:7px; border-radius:8px; font-size:13px; }
+  .wrow button { background:#5a2a2a; color:#fff; border:none; border-radius:8px; padding:0 10px; cursor:pointer; }
   .savebar { position:sticky; bottom:0; background:var(--panel); border-top:1px solid var(--line); padding:10px; display:flex; gap:10px; }
-  .savebar button { padding:10px 20px; border-radius:6px; cursor:pointer; font-size:15px; }
+  .savebar button { padding:10px 20px; border-radius:10px; cursor:pointer; font-size:15px; }
   .btnSaveChar { background:var(--accent); color:#fff; border:none; }
   .btnDelChar { background:#5a2a2a; color:#fff; border:none; }
   .btnSetCur { background:var(--bg); color:var(--text); border:1px solid var(--line); }
   .save-panel, .module-panel { max-width:680px; margin:0 auto; }
   .save-panel h2, .module-panel h2 { font-size:15px; color:var(--accent); margin-bottom:12px; }
   .save-actions { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
-  .save-actions input { flex:1; min-width:140px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:6px; }
-  .save-actions button { background:var(--accent); color:#fff; border:none; padding:10px 16px; border-radius:6px; cursor:pointer; white-space:nowrap; }
-  .save-actions button.sec { background:var(--bg); color:var(--text); border:1px solid var(--line); }
-  .save-item { display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:8px; flex-wrap:wrap; }
+  .save-actions input { flex:1; min-width:140px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; }
+  .save-actions .btn, .save-actions button, .save-actions label.btn { background:var(--accent); color:#fff; border:none; padding:10px 16px; border-radius:10px; cursor:pointer; white-space:nowrap; font-size:14px; display:inline-flex; align-items:center; }
+  .save-actions button.sec, .save-actions label.sec { background:var(--bg); color:var(--text); border:1px solid var(--line); }
+  .save-item { display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:8px; flex-wrap:wrap; }
   .save-item.cur { border-color:var(--accent); }
   .save-item .info { flex:1; min-width:180px; }
   .save-item .info b { color:var(--accent); }
   .save-item .info span { color:var(--dim); font-size:12px; margin-left:8px; }
   .save-item .mod { display:block; color:var(--dim); font-size:12px; margin-top:4px; }
-  .save-item button { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:6px 10px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .save-item button { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:6px 10px; border-radius:8px; cursor:pointer; font-size:13px; }
   .save-item button.del { background:#5a2a2a; border-color:#5a2a2a; color:#fff; }
   .save-item button:disabled { opacity:.5; cursor:default; }
-  .module-step { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+  .module-step { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; }
   .module-step label { display:block; font-size:13px; color:var(--dim); margin:6px 0 4px; }
-  .module-step textarea { width:100%; height:130px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:6px; font-size:14px; resize:vertical; }
-  .module-step select { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:6px; font-size:14px; }
-  .module-step button { margin-top:10px; background:var(--accent); color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; }
-  .module-step input[type=color] { width:52px; height:34px; padding:0; border:1px solid var(--line); background:var(--bg); border-radius:6px; cursor:pointer; }
+  .module-step textarea { width:100%; height:130px; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:10px; border-radius:10px; font-size:14px; resize:vertical; }
+  .module-step select { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:10px; font-size:14px; }
+  .module-step button { margin-top:10px; background:var(--accent); color:#fff; border:none; padding:9px 16px; border-radius:10px; cursor:pointer; }
+  .module-step input[type=color] { width:52px; height:34px; padding:0; border:1px solid var(--line); background:var(--bg); border-radius:8px; cursor:pointer; }
   .module-step input[type=range] { width:100%; }
-  .module-step input[type=text] { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:6px; font-size:14px; }
+  .module-step input[type=text] { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:9px; border-radius:10px; font-size:14px; }
   .row2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .themes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
-  .theme-btn { padding:10px; border-radius:8px; cursor:pointer; border:2px solid transparent; font-size:13px; }
-  #moduleNotes { margin-top:10px; white-space:pre-wrap; font-size:14px; line-height:1.7; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px; min-height:60px; }
-  #partnerSaveBtn, #btnSaveKpPersona { background:var(--accent); color:#fff; border:none; padding:10px 20px; border-radius:6px; cursor:pointer; font-size:15px; }
-  .btn-secondary { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:10px 20px; border-radius:6px; cursor:pointer; font-size:15px; margin-top:10px; }
-  .board-item { display:flex; align-items:center; gap:6px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; background:var(--bg); font-size:14px; }
+  .theme-btn { padding:10px; border-radius:12px; cursor:pointer; border:2px solid transparent; font-size:13px; }
+  #moduleNotes { margin-top:10px; white-space:pre-wrap; font-size:14px; line-height:1.7; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:12px; min-height:60px; }
+  #partnerSaveBtn, #btnSaveKpPersona { background:var(--accent); color:#fff; border:none; padding:10px 20px; border-radius:10px; cursor:pointer; font-size:15px; }
+  .btn-secondary { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:10px 20px; border-radius:10px; cursor:pointer; font-size:15px; margin-top:10px; }
+  .board-item { display:flex; align-items:center; gap:6px; padding:7px 9px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; background:var(--bg); font-size:14px; }
   .board-item span { flex:1; word-break:break-word; }
-  .board-item button { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:5px; padding:2px 8px; cursor:pointer; }
+  .board-item button { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:2px 8px; cursor:pointer; }
   .board-item button.del { background:#5a2a2a; color:#fff; border-color:#5a2a2a; }
   .board-add { display:flex; gap:6px; }
-  .board-add input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:6px; font-size:14px; }
-  .board-add button { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:0 14px; cursor:pointer; }
+  .board-add input { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:9px; font-size:14px; }
+  .board-add button { background:var(--accent); color:#fff; border:none; border-radius:9px; padding:0 14px; cursor:pointer; }
   #combatModal { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:200; overflow-y:auto; padding:20px; }
-  .combat-box { max-width:520px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .combat-box { max-width:520px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; }
   .combat-box h2 { color:var(--accent); font-size:16px; margin-bottom:10px; }
   .combat-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:14px; color:var(--dim); }
-  .cpart { display:flex; align-items:center; gap:6px; padding:8px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; font-size:14px; }
+  .cpart { display:flex; align-items:center; gap:6px; padding:8px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; font-size:14px; }
   .cpart.cur { border-color:var(--accent); background:#2a2416; }
   .cpart .cname { flex:1; }
   .cpart .chp { color:#e74c3c; font-size:13px; }
-  .cpart button { background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:5px; padding:2px 7px; cursor:pointer; font-size:12px; }
+  .cpart button { background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:7px; padding:2px 7px; cursor:pointer; font-size:12px; }
   .combat-ctrl { display:flex; gap:6px; margin:10px 0; flex-wrap:wrap; }
-  .combat-ctrl button { flex:1; min-width:80px; padding:9px; border-radius:6px; cursor:pointer; border:none; font-size:14px; }
+  .combat-ctrl button { flex:1; min-width:80px; padding:9px; border-radius:10px; cursor:pointer; border:none; font-size:14px; }
   .combat-add { display:grid; grid-template-columns:1.5fr 0.7fr 0.7fr; gap:6px; margin-top:10px; }
-  .combat-add input { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:6px; font-size:13px; }
-  .combat-add button { background:var(--accent); color:#fff; border:none; border-radius:6px; cursor:pointer; }
+  .combat-add input { background:var(--bg); border:1px solid var(--line); color:var(--text); padding:8px; border-radius:9px; font-size:13px; }
+  /* 底部导航（移动端 IG 风） */
+  .bottom-nav { display:none; }
   @media (max-width:760px) {
     .char-wrap { flex-direction:column; }
     .char-side { width:100%; border-right:none; border-bottom:1px solid var(--line); max-height:140px; }
     .skillgrid { grid-template-columns:repeat(2,1fr); }
+    body { padding-bottom:60px; }
+    .bottom-nav { display:flex; position:fixed; left:0; right:0; bottom:0; height:60px; background:var(--panel); border-top:1px solid var(--line); z-index:130; padding-bottom:env(safe-area-inset-bottom); }
+    .bottom-nav button { flex:1; background:none; border:none; color:var(--dim); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; font-size:11px; cursor:pointer; }
+    .bottom-nav button .ico { font-size:20px; }
+    .bottom-nav button.active { color:var(--accent); }
+    #chat { padding-bottom:16px; }
   }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <button id="btnMenu" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:6px;cursor:pointer;font-size:16px">☰</button>
+    <button id="btnMenu" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:10px;cursor:pointer;font-size:16px;display:none" class="only-desktop">☰</button>
     <h1>🐙 CoC 跑团助手</h1>
     <span class="team" id="curTeam"></span>
   </div>
@@ -1145,7 +1231,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
       <button id="btnCombat" class="icon-btn" title="战斗轮次">⚔️</button>
       <button id="btnKpReroll" class="icon-btn" title="重新roll上一条KP">🔄</button>
     </div>
-    <div id="help">指令：.ra 侦查　.sc0/1d3　.hp -3　.san -2　.luck -5　.en 侦查　.ti　.li　｜ 消息旁📌可记入调查板</div>
+    <div id="help">指令：.ra 侦查　.sc0/1d3　.hp -3　.san -2　.luck -5　.en 侦查　.ti　｜ 消息旁📌记入调查板</div>
   </footer>
 </div>
 
@@ -1163,67 +1249,32 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <div id="boardView">
   <div class="module-panel">
     <h2>调查板（你的世界记忆，会喂给KP）</h2>
-    <div class="module-step">
-      <label>🔍 已知线索</label>
-      <div class="board-list" data-type="clues"></div>
-      <div class="board-add"><input data-add="clues" placeholder="添加线索..."><button data-addbtn="clues">＋</button></div>
-    </div>
-    <div class="module-step">
-      <label>👤 认识的NPC</label>
-      <div class="board-list" data-type="npcs"></div>
-      <div class="board-add"><input data-add="npcs" placeholder="添加NPC..."><button data-addbtn="npcs">＋</button></div>
-    </div>
-    <div class="module-step">
-      <label>🎯 当前目标</label>
-      <div class="board-list" data-type="goals"></div>
-      <div class="board-add"><input data-add="goals" placeholder="添加目标..."><button data-addbtn="goals">＋</button></div>
-    </div>
-    <div class="module-step">
-      <label>📍 已知地点</label>
-      <div class="board-list" data-type="places"></div>
-      <div class="board-add"><input data-add="places" placeholder="添加地点..."><button data-addbtn="places">＋</button></div>
-    </div>
+    <div class="module-step"><label>🔍 已知线索</label><div class="board-list" data-type="clues"></div><div class="board-add"><input data-add="clues" placeholder="添加线索..."><button data-addbtn="clues">＋</button></div></div>
+    <div class="module-step"><label>👤 认识的NPC</label><div class="board-list" data-type="npcs"></div><div class="board-add"><input data-add="npcs" placeholder="添加NPC..."><button data-addbtn="npcs">＋</button></div></div>
+    <div class="module-step"><label>🎯 当前目标</label><div class="board-list" data-type="goals"></div><div class="board-add"><input data-add="goals" placeholder="添加目标..."><button data-addbtn="goals">＋</button></div></div>
+    <div class="module-step"><label>📍 已知地点</label><div class="board-list" data-type="places"></div><div class="board-add"><input data-add="places" placeholder="添加地点..."><button data-addbtn="places">＋</button></div></div>
   </div>
 </div>
 
 <div id="moduleView">
   <div class="module-panel">
     <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:13px"></span></h2>
-    <div class="module-step">
-      <label>① 把模组全文粘贴到这里（当前存档专属，切换存档会换）</label>
-      <textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea>
-      <button id="btnSaveModule">保存模组</button>
-    </div>
-    <div class="module-step">
-      <label>② 让AI通读模组，生成KP带团手册</label>
-      <button id="btnPrepareModule">生成带团手册</button>
-      <div id="moduleNotes">（还没有带团手册）</div>
-    </div>
+    <div class="module-step"><label>① 把模组全文粘贴到这里（当前存档专属）</label><textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea><button id="btnSaveModule">保存模组</button></div>
+    <div class="module-step"><label>② 让AI通读模组，生成KP带团手册</label><button id="btnPrepareModule">生成带团手册</button><div id="moduleNotes">（还没有带团手册）</div></div>
   </div>
 </div>
 
 <div id="kppersonaView">
   <div class="module-panel">
     <h2>🎬 KP 人设 / 叙事风格（全局，所有团共用）</h2>
-    <div class="module-step">
-      <label>设定 KP 的性格、说话风格、带团习惯。会注入给 KP，让它按你的设定主持。</label>
-      <textarea id="kpPersonaText" style="height:180px" placeholder="例如：你是一位阴郁、话少的老派KP，偏爱寒冷潮湿的环境描写，用缓慢的节奏营造不安，喜欢用第二人称低声耳语般的口吻叙述，遇事时喜欢让玩家先猜再揭晓..."></textarea>
-      <button id="btnSaveKpPersona">保存 KP 人设</button>
-    </div>
+    <div class="module-step"><label>设定 KP 的性格、说话风格、带团习惯，会注入给 KP。</label><textarea id="kpPersonaText" style="height:180px" placeholder="例如：你是一位阴郁、话少的老派KP，偏爱寒冷潮湿的环境描写，用缓慢的节奏营造不安..."></textarea><button id="btnSaveKpPersona">保存 KP 人设</button></div>
   </div>
 </div>
 
 <div id="partnerView">
   <div class="module-panel">
     <h2>AI伙伴</h2>
-    <div class="module-step">
-      <label>是否启用AI伙伴</label>
-      <select id="partnerEnabled"><option value="0">关闭</option><option value="1">开启</option></select>
-      <label>伙伴使用哪张角色卡</label>
-      <select id="partnerChar"></select>
-      <label>伙伴人设（可选）</label>
-      <textarea id="partnerPersona" placeholder="例如：谨慎胆小的图书馆管理员..."></textarea>
-    </div>
+    <div class="module-step"><label>是否启用AI伙伴</label><select id="partnerEnabled"><option value="0">关闭</option><option value="1">开启</option></select><label>伙伴使用哪张角色卡</label><select id="partnerChar"></select><label>伙伴人设（可选）</label><textarea id="partnerPersona" placeholder="例如：谨慎胆小的图书馆管理员..."></textarea></div>
     <button id="partnerSaveBtn">保存伙伴设置</button>
   </div>
 </div>
@@ -1232,38 +1283,31 @@ HTML_PAGE = r'''<!DOCTYPE html>
   <div class="save-panel">
     <h2>存档 / 团（每个存档独立记忆+模组）</h2>
     <div class="save-actions">
-      <input id="saveName" placeholder="新存档名称（如：无尽食欲 / 疯狂山脉）">
+      <input id="saveName" placeholder="新存档名称（如：无尽食欲）">
       <button id="btnSaveNew">＋ 新建存档</button>
-      <button id="btnExport" class="sec">⬇ 导出当前团记录</button>
+      <button id="btnExport" class="sec">⬇ 导出记录</button>
+      <button id="btnBackup" class="sec">💾 导出全部备份</button>
+      <label class="sec">📥 导入备份<input id="btnRestore" type="file" accept=".json,application/json" style="display:none"></label>
     </div>
     <div id="saveList"></div>
-    <p style="color:var(--dim);font-size:12px;margin-top:12px">每个团有自己独立的对话记忆和模组；角色卡/伙伴/KP人设/外观全局共用。</p>
+    <p style="color:var(--dim);font-size:12px;margin-top:12px">💾「导出全部备份」会把所有团/角色卡/模组/调查板打包成一个文件，建议定期下载保存；「导入备份」可恢复。角色卡/伙伴/KP人设/外观全局共用。</p>
   </div>
 </div>
 
 <div id="appearanceView">
   <div class="module-panel">
     <h2>外观设置（自动保存到本机）</h2>
+    <div class="module-step"><label>一键主题</label><div class="themes" id="themeBtns"></div></div>
     <div class="module-step">
-      <label>一键主题</label>
-      <div class="themes" id="themeBtns"></div>
-    </div>
-    <div class="module-step">
-      <label>字体大小：<span id="fsVal">15</span> px</label>
-      <input type="range" id="fontSize" min="12" max="24" step="1">
-      <label>字体</label>
-      <select id="fontFamily"></select>
-      <label>行高：<span id="lhVal">1.7</span></label>
-      <input type="range" id="lineHeight" min="1.2" max="2.4" step="0.1">
+      <label>字体大小：<span id="fsVal">15</span> px</label><input type="range" id="fontSize" min="12" max="24" step="1">
+      <label>字体</label><select id="fontFamily"></select>
+      <label>行高：<span id="lhVal">1.7</span></label><input type="range" id="lineHeight" min="1.2" max="2.4" step="0.1">
       <div class="row2"><div><label>正文字体颜色</label><input type="color" id="textColor"></div><div><label>强调色</label><input type="color" id="accent"></div></div>
     </div>
     <div class="module-step">
-      <label>背景颜色</label>
-      <input type="color" id="bgColor">
-      <label>背景图片URL（可选）</label>
-      <input type="text" id="bgImage" placeholder="https://...">
-      <label>背景暗化：<span id="dimVal">0</span>%</label>
-      <input type="range" id="bgDim" min="0" max="80" step="5">
+      <label>背景颜色</label><input type="color" id="bgColor">
+      <label>背景图片URL（可选）</label><input type="text" id="bgImage" placeholder="https://...">
+      <label>背景暗化：<span id="dimVal">0</span>%</label><input type="range" id="bgDim" min="0" max="80" step="5">
     </div>
     <div class="module-step">
       <label>气泡颜色 / 文字颜色</label>
@@ -1272,19 +1316,12 @@ HTML_PAGE = r'''<!DOCTYPE html>
       <div class="row2"><div><label>伙伴气泡</label><input type="color" id="partnerBubble"></div><div><label>伙伴文字</label><input type="color" id="partnerText"></div></div>
     </div>
     <div class="module-step">
-      <label>气泡圆角：<span id="brVal">10</span> px</label>
-      <input type="range" id="bubbleRadius" min="0" max="24" step="1">
-      <label>气泡透明度：<span id="boVal">100</span>%</label>
-      <input type="range" id="bubbleOpacity" min="40" max="100" step="5">
-      <label>气泡最大宽度：<span id="mwVal">85</span>%</label>
-      <input type="range" id="msgWidth" min="50" max="95" step="5">
-      <label>消息间距：<span id="mgVal">12</span> px</label>
-      <input type="range" id="msgGap" min="4" max="28" step="2">
+      <label>气泡圆角：<span id="brVal">18</span> px</label><input type="range" id="bubbleRadius" min="0" max="24" step="1">
+      <label>气泡透明度：<span id="boVal">100</span>%</label><input type="range" id="bubbleOpacity" min="40" max="100" step="5">
+      <label>气泡最大宽度：<span id="mwVal">85</span>%</label><input type="range" id="msgWidth" min="50" max="95" step="5">
+      <label>消息间距：<span id="mgVal">12</span> px</label><input type="range" id="msgGap" min="4" max="28" step="2">
     </div>
-    <div class="module-step">
-      <label>打字机效果（KP逐字显示）</label>
-      <select id="typewriter"><option value="1">开启</option><option value="0">关闭</option></select>
-    </div>
+    <div class="module-step"><label>打字机效果（KP逐字显示）</label><select id="typewriter"><option value="1">开启</option><option value="0">关闭</option></select></div>
     <button id="btnResetAppearance" class="btn-secondary">恢复默认外观</button>
   </div>
 </div>
@@ -1294,17 +1331,20 @@ HTML_PAGE = r'''<!DOCTYPE html>
     <h2>⚔️ 战斗轮次追踪</h2>
     <div class="combat-head"><span id="combatRound">第 1 轮</span><span id="combatNow"></span></div>
     <div id="combatList"></div>
-    <div class="combat-ctrl">
-      <button id="btnNextTurn" style="background:#2e86c1;color:#fff">下一行动</button>
-      <button id="btnNextRound" style="background:var(--accent);color:#fff">新回合</button>
-      <button id="btnAddSelf" style="background:var(--bg);color:var(--text);border:1px solid var(--line)">加入当前卡</button>
-      <button id="btnClearCombat" style="background:#5a2a2a;color:#fff">清空</button>
-    </div>
+    <div class="combat-ctrl"><button id="btnNextTurn" style="background:#2e86c1;color:#fff">下一行动</button><button id="btnNextRound" style="background:var(--accent);color:#fff">新回合</button><button id="btnAddSelf" style="background:var(--bg);color:var(--text);border:1px solid var(--line)">加入当前卡</button><button id="btnClearCombat" style="background:#5a2a2a;color:#fff">清空</button></div>
     <div class="combat-add"><input id="cAddName" placeholder="名字"><input id="cAddDex" type="number" placeholder="DEX"><input id="cAddHp" type="number" placeholder="HP"></div>
     <div class="combat-ctrl"><button id="btnAddPart" style="background:var(--bg);color:var(--text);border:1px solid var(--line);flex:2">＋ 添加参战者</button></div>
     <div class="combat-ctrl"><button id="btnCloseCombat" style="background:var(--bg);color:var(--text);border:1px solid var(--line)">关闭</button></div>
   </div>
 </div>
+
+<nav class="bottom-nav" id="bottomNav">
+  <button data-nav="Chat" class="active"><span class="ico">💬</span><span>跑团</span></button>
+  <button data-nav="Char"><span class="ico">📋</span><span>角色卡</span></button>
+  <button data-nav="Board"><span class="ico">🗂️</span><span>调查板</span></button>
+  <button data-nav="Module"><span class="ico">📖</span><span>模组</span></button>
+  <button data-nav="More"><span class="ico">☰</span><span>更多</span></button>
+</nav>
 
 <script>
 let SKILLS = [];
@@ -1326,9 +1366,9 @@ const THEMES = [
   {name:'深海', v:{bg:'#08121a',panel:'#10202c',line:'#1e3444',text:'#d0e4f0',dim:'#7a98aa',accent:'#2e86c1',userBubble:'#16354a',kpBubble:'#10202c',partnerBubble:'#143a44',userText:'#d8ecf8',kpText:'#d0e4f0',partnerText:'#d8f4ec'}},
   {name:'古神幽绿', v:{bg:'#0a140f',panel:'#122015',line:'#1e3424',text:'#d4ecd8',dim:'#7aa886',accent:'#27ae60',userBubble:'#1a3a24',kpBubble:'#122015',partnerBubble:'#143a30',userText:'#dcf4e0',kpText:'#d4ecd8',partnerText:'#dcf4ec'}},
   {name:'暮光紫', v:{bg:'#120f1a',panel:'#1e1726',line:'#2e2438',text:'#e4dcf0',dim:'#9a8aba',accent:'#9b59b6',userBubble:'#2e2040',kpBubble:'#1e1726',partnerBubble:'#243040',userText:'#ece4f8',kpText:'#e4dcf0',partnerText:'#e4ecf8'}},
-  {name:'羊皮纸', v:{bg:'#e8dcc0',panel:'#f2ead6',line:'#d0c4a4',text:'#3a2d1a',dim:'#8a7550',accent:'#8b5a2b',userBubble:'#dcccaa',kpBubble:'#f6f0e0',partnerBubble:'#cadcd0',userText:'#2a1a0a',kpText:'#3a2d1a',partnerText:'#1a3a24'}}
+  {name:'Ins白', v:{bg:'#fafafa',panel:'#ffffff',line:'#e6e6e6',text:'#1a1a1a',dim:'#8a8a8a',accent:'#e1306c',userBubble:'#d62976',kpBubble:'#f0f0f0',partnerBubble:'#3797f0',userText:'#ffffff',kpText:'#1a1a1a',partnerText:'#ffffff'}}
 ];
-const DEFAULT_APPEARANCE = {fontSize:15, fontFamily:'"Microsoft YaHei",system-ui,sans-serif', lineHeight:1.7, bg:'#12100e', bgImage:'', bgDim:0, panel:'#1c1916', line:'#2e2a25', text:'#e8e0d5', dim:'#9a9086', accent:'#b8860b', userBubble:'#3a2f1e', kpBubble:'#1c1916', partnerBubble:'#1e2a2a', userText:'#e8e0d5', kpText:'#e8e0d5', partnerText:'#e8e0d5', bubbleRadius:10, bubbleOpacity:100, msgWidth:85, msgGap:12, typewriter:true};
+const DEFAULT_APPEARANCE = {fontSize:15, fontFamily:'"Microsoft YaHei",system-ui,sans-serif', lineHeight:1.7, bg:'#12100e', bgImage:'', bgDim:0, panel:'#1c1916', line:'#2e2a25', text:'#e8e0d5', dim:'#9a9086', accent:'#b8860b', userBubble:'#3a2f1e', kpBubble:'#1c1916', partnerBubble:'#1e2a2a', userText:'#e8e0d5', kpText:'#e8e0d5', partnerText:'#e8e0d5', bubbleRadius:18, bubbleOpacity:100, msgWidth:85, msgGap:12, typewriter:true};
 let appearance = Object.assign({}, DEFAULT_APPEARANCE);
 
 function hexToRgba(hex, a) { if (!hex || hex[0] !== '#' || hex.length < 7) return hex; const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16); return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')'; }
@@ -1386,7 +1426,7 @@ function bindAppearanceControls() {
   document.getElementById('kpText').oninput = () => { appearance.kpText = document.getElementById('kpText').value; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('partnerBubble').oninput = () => { appearance.partnerBubble = document.getElementById('partnerBubble').value; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('partnerText').oninput = () => { appearance.partnerText = document.getElementById('partnerText').value; applyAppearance(); saveAppearanceStorage(); };
-  document.getElementById('bubbleRadius').oninput = () => { appearance.bubbleRadius = parseInt(document.getElementById('bubbleRadius').value)||10; document.getElementById('brVal').textContent = appearance.bubbleRadius; applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('bubbleRadius').oninput = () => { appearance.bubbleRadius = parseInt(document.getElementById('bubbleRadius').value)||18; document.getElementById('brVal').textContent = appearance.bubbleRadius; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('bubbleOpacity').oninput = () => { appearance.bubbleOpacity = parseInt(document.getElementById('bubbleOpacity').value)||100; document.getElementById('boVal').textContent = appearance.bubbleOpacity; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('msgWidth').oninput = () => { appearance.msgWidth = parseInt(document.getElementById('msgWidth').value)||85; document.getElementById('mwVal').textContent = appearance.msgWidth; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('msgGap').oninput = () => { appearance.msgGap = parseInt(document.getElementById('msgGap').value)||12; document.getElementById('mgVal').textContent = appearance.msgGap; applyAppearance(); saveAppearanceStorage(); };
@@ -1395,26 +1435,13 @@ function bindAppearanceControls() {
 }
 
 function cleanMd(text) { return String(text==null?'':text).replace(/^#{1,6}[ \t]*/gm,'').replace(/\*\*(.*?)\*\*/g,'$1').replace(/__(.*?)__/g,'$1').replace(/^[ \t]*[-*][ \t]+/gm,'').replace(/^[ \t]*\d+[.、)][ \t]+/gm,'').replace(/^-{3,}[ \t]*$/gm,'').replace(/^\*{3,}[ \t]*$/gm,'').replace(/[|]/g,'　').replace(/`/g,''); }
-function pinToBoard(text) {
-  const sel = prompt('把这条记入调查板哪一类？\n1=线索  2=NPC  3=目标  4=地点', '1');
-  const map = {'1':'clues','2':'npcs','3':'goals','4':'places'};
-  if (sel && map[sel]) { if (!board[map[sel]]) board[map[sel]] = []; board[map[sel]].push(cleanMd(text).trim()); saveBoard(); alert('已记入调查板'); }
-}
-function buildRow(role, text) {
-  const row = document.createElement('div'); row.className = 'msg-row ' + role;
-  const bubble = document.createElement('div'); bubble.className = 'msg ' + role; bubble.textContent = cleanMd(text); row.appendChild(bubble);
-  const pin = document.createElement('button'); pin.className = 'pin-btn'; pin.textContent = '📌'; pin.title = '记入调查板'; pin.onclick = () => pinToBoard(text); row.appendChild(pin);
-  return {row: row, bubble: bubble};
-}
-function addMsg(role, text) {
-  if (role === 'sys') { const div = document.createElement('div'); div.className = 'msg sys'; div.textContent = cleanMd(text); chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; }
-  const r = buildRow(role, text); chatEl.appendChild(r.row); chatEl.scrollTop = chatEl.scrollHeight; return r.bubble;
-}
+function pinToBoard(text) { const sel = prompt('把这条记入调查板哪一类？\n1=线索  2=NPC  3=目标  4=地点', '1'); const map = {'1':'clues','2':'npcs','3':'goals','4':'places'}; if (sel && map[sel]) { if (!board[map[sel]]) board[map[sel]] = []; board[map[sel]].push(cleanMd(text).trim()); saveBoard(); alert('已记入调查板'); } }
+function buildRow(role, text) { const row = document.createElement('div'); row.className = 'msg-row ' + role; const bubble = document.createElement('div'); bubble.className = 'msg ' + role; bubble.textContent = cleanMd(text); row.appendChild(bubble); const pin = document.createElement('button'); pin.className = 'pin-btn'; pin.textContent = '📌'; pin.title = '记入调查板'; pin.onclick = () => pinToBoard(text); row.appendChild(pin); return {row: row, bubble: bubble}; }
+function addMsg(role, text) { if (role === 'sys') { const div = document.createElement('div'); div.className = 'msg sys'; div.textContent = cleanMd(text); chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; } const r = buildRow(role, text); chatEl.appendChild(r.row); chatEl.scrollTop = chatEl.scrollHeight; return r.bubble; }
 function addMsgType(role, text) {
   const full = cleanMd(text);
   if (!appearance.typewriter || role !== 'kp') return addMsg(role, text);
-  const r = buildRow(role, text); chatEl.appendChild(r.row);
-  const bubble = r.bubble; bubble.textContent = '';
+  const r = buildRow(role, text); chatEl.appendChild(r.row); const bubble = r.bubble; bubble.textContent = '';
   let i = 0; const chunk = Math.max(1, Math.ceil(full.length / 150));
   const timer = setInterval(() => { i += chunk; bubble.textContent = full.slice(0, i); chatEl.scrollTop = chatEl.scrollHeight; if (i >= full.length) { bubble.textContent = full; clearInterval(timer); } }, 15);
   bubble.onclick = () => { bubble.textContent = full; clearInterval(timer); };
@@ -1422,94 +1449,50 @@ function addMsgType(role, text) {
 }
 function addTyping() { const div = document.createElement('div'); div.className = 'msg typing'; div.textContent = '🐙 正在输入…'; chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div; }
 
-async function loadConfig() {
-  const r = await fetch('/api/config'); const cfg = await r.json();
-  document.getElementById('cfgUrl').value = cfg.base_url || ''; document.getElementById('cfgKey').value = cfg.api_key || ''; document.getElementById('cfgModel').value = cfg.model || '';
-  document.getElementById('setup').style.display = (cfg.base_url && cfg.api_key && cfg.model) ? 'none' : 'block';
-}
+async function loadConfig() { const r = await fetch('/api/config'); const cfg = await r.json(); document.getElementById('cfgUrl').value = cfg.base_url || ''; document.getElementById('cfgKey').value = cfg.api_key || ''; document.getElementById('cfgModel').value = cfg.model || ''; document.getElementById('setup').style.display = (cfg.base_url && cfg.api_key && cfg.model) ? 'none' : 'block'; }
 async function loadSession() {
   const r = await fetch('/api/session'); const s = await r.json();
   if (s.summary) addMsg('sys', '📝 剧情摘要：\n' + s.summary);
   const recent = s.recent || [];
-  if (recent.length) {
-    addMsg('sys', '—— 以下为上次的对话记录 ——');
-    recent.forEach(m => { let cls = 'kp'; if (m.role === 'user') cls = (m.content && m.content.indexOf('【') === 0) ? 'partner' : 'user'; addMsg(cls, m.content); });
-    addMsg('sys', '—— 记录到此，可以继续了 ——');
-  } else { addMsg('sys', '已就绪。输入你的行动，然后点「让KP回复」开始跑团。'); }
+  if (recent.length) { addMsg('sys', '—— 以下为上次的对话记录 ——'); recent.forEach(m => { let cls = 'kp'; if (m.role === 'user') cls = (m.content && m.content.indexOf('【') === 0) ? 'partner' : 'user'; addMsg(cls, m.content); }); addMsg('sys', '—— 记录到此，可以继续了 ——'); }
+  else { addMsg('sys', '已就绪。输入你的行动，然后点「让KP回复」开始跑团。'); }
 }
-async function send() {
-  const text = input.value.trim(); if (!text) return;
-  addMsg('user', text); input.value = '';
-  const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); const data = await r.json();
-  if (data.dice !== undefined) addMsg('kp', data.dice);
-}
-async function kpReply() {
-  const typing = addTyping();
-  const r = await fetch('/api/kp_reply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
-  if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-  lastKpMsgEl = addMsgType('kp', data.reply);
-}
-async function kpReroll() {
-  const typing = addTyping();
-  const r = await fetch('/api/kp_reroll', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
-  if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-  if (lastKpMsgEl) lastKpMsgEl.textContent = cleanMd(data.reply); else lastKpMsgEl = addMsgType('kp', data.reply);
-  chatEl.scrollTop = chatEl.scrollHeight;
-}
-async function partnerAct() {
-  const typing = addTyping();
-  const r = await fetch('/api/partner_act', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
-  if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-  addMsg('partner', data.reply);
-}
+async function send() { const text = input.value.trim(); if (!text) return; addMsg('user', text); input.value = ''; const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); const data = await r.json(); if (data.dice !== undefined) addMsg('kp', data.dice); }
+async function kpReply() { const typing = addTyping(); const r = await fetch('/api/kp_reply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (typing && typing.parentNode) typing.parentNode.removeChild(typing); lastKpMsgEl = addMsgType('kp', data.reply); }
+async function kpReroll() { const typing = addTyping(); const r = await fetch('/api/kp_reroll', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (typing && typing.parentNode) typing.parentNode.removeChild(typing); if (lastKpMsgEl) lastKpMsgEl.textContent = cleanMd(data.reply); else lastKpMsgEl = addMsgType('kp', data.reply); chatEl.scrollTop = chatEl.scrollHeight; }
+async function partnerAct() { const typing = addTyping(); const r = await fetch('/api/partner_act', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (typing && typing.parentNode) typing.parentNode.removeChild(typing); addMsg('partner', data.reply); }
 
 function openDrawer() { document.getElementById('drawer').classList.add('open'); document.getElementById('drawerMask').style.display = 'block'; }
 function closeDrawer() { document.getElementById('drawer').classList.remove('open'); document.getElementById('drawerMask').style.display = 'none'; }
 document.getElementById('btnMenu').onclick = openDrawer;
 document.getElementById('drawerMask').onclick = closeDrawer;
 function showPage(name) {
-  ['Chat','Char','Board','Module','KpPersona','Partner','Save','Appearance'].forEach(t => {
-    const view = document.getElementById(t.toLowerCase()+'View');
-    if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none';
-  });
+  ['Chat','Char','Board','Module','KpPersona','Partner','Save','Appearance'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
   document.querySelectorAll('#drawer [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
+  document.querySelectorAll('#bottomNav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
   closeDrawer();
 }
-document.querySelectorAll('#drawer [data-nav]').forEach(b => {
-  b.onclick = () => {
-    const nav = b.dataset.nav;
-    showPage(nav);
-    if (nav === 'Char') loadChars();
-    if (nav === 'Board') loadBoard();
-    if (nav === 'Module') loadModule();
-    if (nav === 'KpPersona') loadKpPersona();
-    if (nav === 'Partner') loadPartner();
-    if (nav === 'Save') loadSaves();
-    if (nav === 'Appearance') loadAppearancePanel();
-  };
-});
-document.getElementById('btnReset').onclick = async () => {
-  if (!confirm('确定清空【当前团】的对话与记忆？（其他团不受影响）')) return;
-  await fetch('/api/reset', {method:'POST'}); chatEl.innerHTML = ''; addMsg('sys', '已清空当前团的对话。'); closeDrawer();
-};
+function goPage(nav) {
+  showPage(nav);
+  if (nav === 'Char') loadChars();
+  if (nav === 'Board') loadBoard();
+  if (nav === 'Module') loadModule();
+  if (nav === 'KpPersona') loadKpPersona();
+  if (nav === 'Partner') loadPartner();
+  if (nav === 'Save') loadSaves();
+  if (nav === 'Appearance') loadAppearancePanel();
+}
+document.querySelectorAll('#drawer [data-nav]').forEach(b => { b.onclick = () => goPage(b.dataset.nav); });
+document.querySelectorAll('#bottomNav [data-nav]').forEach(b => { b.onclick = () => { if (b.dataset.nav === 'More') { openDrawer(); return; } goPage(b.dataset.nav); }; });
+document.getElementById('btnReset').onclick = async () => { if (!confirm('确定清空【当前团】的对话与记忆？（其他团不受影响）')) return; await fetch('/api/reset', {method:'POST'}); chatEl.innerHTML = ''; addMsg('sys', '已清空当前团的对话。'); closeDrawer(); };
 document.getElementById('btnSetup').onclick = () => { const s = document.getElementById('setup'); s.style.display = s.style.display==='none' ? 'block' : 'none'; };
-document.getElementById('btnSaveCfg').onclick = async () => {
-  await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
-    base_url: document.getElementById('cfgUrl').value.trim(), api_key: document.getElementById('cfgKey').value.trim(), model: document.getElementById('cfgModel').value.trim()
-  })});
-  document.getElementById('setup').style.display = 'none'; addMsg('sys', '配置已保存。');
-};
+document.getElementById('btnSaveCfg').onclick = async () => { await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ base_url: document.getElementById('cfgUrl').value.trim(), api_key: document.getElementById('cfgKey').value.trim(), model: document.getElementById('cfgModel').value.trim() })}); document.getElementById('setup').style.display = 'none'; addMsg('sys', '配置已保存。'); };
 
 async function loadMeta() { const r = await fetch('/api/meta'); const m = await r.json(); SKILLS = m.skills || []; OCCUPATIONS = m.occupations || {}; }
 
-// --- KP人设 ---
 async function loadKpPersona() { const r = await fetch('/api/kp_persona'); const d = await r.json(); document.getElementById('kpPersonaText').value = d.persona || ''; }
-document.getElementById('btnSaveKpPersona').onclick = async () => {
-  await fetch('/api/kp_persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({persona: document.getElementById('kpPersonaText').value})});
-  alert('KP人设已保存，会应用到所有团的KP');
-};
+document.getElementById('btnSaveKpPersona').onclick = async () => { await fetch('/api/kp_persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({persona: document.getElementById('kpPersonaText').value})}); alert('KP人设已保存，会应用到所有团的KP'); };
 
-// --- 调查板 ---
 async function loadBoard() { const r = await fetch('/api/board'); board = await r.json(); renderBoard(); }
 function renderBoard() {
   ['clues','npcs','goals','places'].forEach(type => {
@@ -1517,23 +1500,15 @@ function renderBoard() {
     (board[type]||[]).forEach((item, idx) => {
       const div = document.createElement('div'); div.className = 'board-item';
       const sp = document.createElement('span'); sp.textContent = item;
-      const edit = document.createElement('button'); edit.textContent = '✎';
-      edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } };
-      const del = document.createElement('button'); del.className = 'del'; del.textContent = '×';
-      del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); };
+      const edit = document.createElement('button'); edit.textContent = '✎'; edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } };
+      const del = document.createElement('button'); del.className = 'del'; del.textContent = '×'; del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); };
       div.appendChild(sp); div.appendChild(edit); div.appendChild(del); box.appendChild(div);
     });
   });
 }
 async function saveBoard() { await fetch('/api/board', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(board)}); }
-document.querySelectorAll('[data-addbtn]').forEach(btn => {
-  btn.onclick = () => {
-    const type = btn.dataset.addbtn; const inp = document.querySelector('input[data-add="'+type+'"]'); const val = inp.value.trim(); if (!val) return;
-    if (!board[type]) board[type] = []; board[type].push(val); inp.value = ''; saveBoard(); renderBoard();
-  };
-});
+document.querySelectorAll('[data-addbtn]').forEach(btn => { btn.onclick = () => { const type = btn.dataset.addbtn; const inp = document.querySelector('input[data-add="'+type+'"]'); const val = inp.value.trim(); if (!val) return; if (!board[type]) board[type] = []; board[type].push(val); inp.value = ''; saveBoard(); renderBoard(); }; });
 
-// --- 角色卡 ---
 function scheduleSave() { if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveChars(false); }, 700); }
 async function saveChars(refresh) { await fetch('/api/characters', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(charsData)}); if (refresh) renderCharList(); }
 function calcDerived(a) {
@@ -1544,10 +1519,7 @@ function calcDerived(a) {
   let mov = (str>=siz && dex>=siz) ? 9 : (str>=siz || dex>=siz ? 8 : 7);
   return {hp_max:Math.floor((con+siz)/10), mp_max:Math.floor(pow/5), san_max:pow, db:db, build:build, mov:mov};
 }
-function emptyChar() {
-  const skills = {}; SKILLS.forEach(s => skills[s] = 0);
-  return { id: Date.now().toString(36) + Math.random().toString(36).slice(2,6), info: {name:'',player:'',occupation:'',age:'',sex:'',residence:'',birthplace:'',note:''}, attributes: {STR:0,CON:0,SIZ:0,DEX:0,APP:0,INT:0,POW:0,EDU:0,LUCK:0}, cur: {hp:0,mp:0,san:0}, skills: skills, occ_skills: [], background: {desc:'',belief:'',people:'',places:'',possessions:'',traits:'',scars:'',phobias:''}, weapons: [], madness: {type:'',symptom:'',rounds:0} };
-}
+function emptyChar() { const skills = {}; SKILLS.forEach(s => skills[s] = 0); return { id: Date.now().toString(36) + Math.random().toString(36).slice(2,6), info: {name:'',player:'',occupation:'',age:'',sex:'',residence:'',birthplace:'',note:''}, attributes: {STR:0,CON:0,SIZ:0,DEX:0,APP:0,INT:0,POW:0,EDU:0,LUCK:0}, cur: {hp:0,mp:0,san:0}, skills: skills, occ_skills: [], background: {desc:'',belief:'',people:'',places:'',possessions:'',traits:'',scars:'',phobias:''}, weapons: [], madness: {type:'',symptom:'',rounds:0} }; }
 function madText(c) { const m = c.madness || {}; if (m.type) return '当前：<b style="color:#e74c3c">'+esc(m.type)+'疯狂</b>（'+esc(m.symptom||'')+ (m.rounds? '，剩余 '+m.rounds+' 轮':'') +'）'; return '<span style="color:var(--dim)">精神正常</span>'; }
 function panelHTML(c) {
   const occOpts = ['<option value="">— 自定义职业 —</option>'].concat(Object.keys(OCCUPATIONS).map(o => '<option value="'+o+'">'+o+'</option>')).join('');
@@ -1561,36 +1533,25 @@ function panelHTML(c) {
   [['STR','力量'],['CON','体质'],['SIZ','体型'],['DEX','敏捷'],['APP','外貌'],['INT','智力'],['POW','意志'],['EDU','教育'],['LUCK','幸运']].forEach(a => { html += '<div class="field"><label>'+a[1]+' ('+a[0]+')</label><div class="stepper"><button type="button" class="step" data-step="-5" data-attr="'+a[0]+'">−</button><input type="number" data-attr="'+a[0]+'" value="'+(c.attributes[a[0]]||0)+'"><button type="button" class="step" data-step="5" data-attr="'+a[0]+'">＋</button></div></div>'; });
   html += '</div></div>';
   const d = calcDerived(c.attributes);
-  html += '<div class="card"><h2>③ 衍生数值（自动计算）</h2><div class="derived">';
-  html += '<div class="dv">HP 当前 <b><input type="number" class="curHp" value="'+c.cur.hp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="hpMax">'+d.hp_max+'</b></div>';
-  html += '<div class="dv">MP 当前 <b><input type="number" class="curMp" value="'+c.cur.mp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="mpMax">'+d.mp_max+'</b></div>';
-  html += '<div class="dv">SAN 当前 <b><input type="number" class="curSan" value="'+c.cur.san+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="sanMax">'+d.san_max+'</b></div>';
+  html += '<div class="card"><h2>③ 衍生数值</h2><div class="derived">';
+  html += '<div class="dv">HP <b><input type="number" class="curHp" value="'+c.cur.hp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="hpMax">'+d.hp_max+'</b></div>';
+  html += '<div class="dv">MP <b><input type="number" class="curMp" value="'+c.cur.mp+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="mpMax">'+d.mp_max+'</b></div>';
+  html += '<div class="dv">SAN <b><input type="number" class="curSan" value="'+c.cur.san+'" style="width:50px;background:var(--bg);border:1px solid var(--line);color:var(--text);text-align:center"></b> / 最大 <b class="sanMax">'+d.san_max+'</b></div>';
   html += '<div class="dv">DB <b class="dbVal">'+d.db+'</b></div><div class="dv">体格 <b class="buildVal">'+d.build+'</b></div><div class="dv">移动 <b class="movVal">'+d.mov+'</b></div></div></div>';
-  html += '<div class="card"><h2>⑦ 精神状态</h2><div style="display:flex;align-items:center;gap:10px"><div class="madnessText" style="flex:1">'+madText(c)+'</div><button type="button" class="btnCureMad" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 12px;border-radius:6px;cursor:pointer">解除疯狂</button></div></div>';
-  html += '<div class="card"><h2>④ 技能（★为本职技能）</h2><div class="skillgrid">';
+  html += '<div class="card"><h2>⑦ 精神状态</h2><div style="display:flex;align-items:center;gap:10px"><div class="madnessText" style="flex:1">'+madText(c)+'</div><button type="button" class="btnCureMad" style="background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 12px;border-radius:9px;cursor:pointer">解除疯狂</button></div></div>';
+  html += '<div class="card"><h2>④ 技能（★为本职）</h2><div class="skillgrid">';
   SKILLS.forEach(s => { const isOcc = (c.occ_skills||[]).indexOf(s) >= 0; html += '<div class="skillrow'+(isOcc?' occ':'')+'" data-skill="'+s+'"><span class="sn">'+s+' <span class="st" style="'+(isOcc?'':'display:none')+'">★</span></span><button type="button" class="step" data-step="-5" data-skill="'+s+'">−</button><input type="number" data-skill="'+s+'" value="'+(c.skills[s]||0)+'"><button type="button" class="step" data-step="5" data-skill="'+s+'">＋</button></div>'; });
   html += '</div></div>';
   html += '<div class="card"><h2>⑤ 背景故事</h2><div class="grid2">';
   [['desc','个人描述'],['belief','思想/信念'],['people','重要之人'],['places','意义非凡之地'],['possessions','宝贵之物'],['traits','特质'],['scars','伤疤'],['phobias','恐惧症/躁狂症']].forEach(b => { html += '<div class="field"><label>'+b[1]+'</label><textarea data-bg="'+b[0]+'">'+esc(c.background[b[0]]||'')+'</textarea></div>'; });
   html += '</div></div>';
-  html += '<div class="card"><h2>⑥ 武器表</h2><div class="weaponList"></div><button type="button" class="btnAddWeapon" style="background:var(--bg);border:1px dashed var(--line);color:var(--text);padding:8px 16px;border-radius:6px;cursor:pointer">＋ 添加武器</button></div>';
+  html += '<div class="card"><h2>⑥ 武器表</h2><div class="weaponList"></div><button type="button" class="btnAddWeapon" style="background:var(--bg);border:1px dashed var(--line);color:var(--text);padding:8px 16px;border-radius:9px;cursor:pointer">＋ 添加武器</button></div>';
   html += '<div class="savebar"><button type="button" class="btnSaveChar">保存</button><button type="button" class="btnSetCur">设为当前卡</button><button type="button" class="btnDelChar">删除</button></div>';
   return html;
 }
 function updateDerived(panel, c) { const d = calcDerived(c.attributes); const set = (cls, v) => { const el = panel.querySelector('.'+cls); if (el) el.textContent = v; }; set('hpMax', d.hp_max); set('mpMax', d.mp_max); set('sanMax', d.san_max); set('dbVal', d.db); set('buildVal', d.build); set('movVal', d.mov); }
 function updateSkillStars(panel, c) { panel.querySelectorAll('.skillrow').forEach(row => { const isOcc = (c.occ_skills||[]).indexOf(row.dataset.skill) >= 0; row.classList.toggle('occ', isOcc); const st = row.querySelector('.st'); if (st) st.style.display = isOcc ? 'inline' : 'none'; }); }
-function renderWeapons(panel, c) {
-  const wl = panel.querySelector('.weaponList'); if (!wl) return; wl.innerHTML = '';
-  (c.weapons||[]).forEach((w, idx) => {
-    const row = document.createElement('div'); row.className = 'wrow';
-    row.innerHTML = '<input placeholder="武器名" value="'+esc(w.name||'')+'"><input placeholder="技能" value="'+esc(w.skill||'')+'" style="flex:0.6"><input placeholder="伤害" value="'+esc(w.damage||'')+'" style="flex:0.6"><input placeholder="备注" value="'+esc(w.note||'')+'"><button>✕</button>';
-    const ins = row.querySelectorAll('input');
-    ins[0].oninput = () => { w.name = ins[0].value; scheduleSave(); }; ins[1].oninput = () => { w.skill = ins[1].value; scheduleSave(); };
-    ins[2].oninput = () => { w.damage = ins[2].value; scheduleSave(); }; ins[3].oninput = () => { w.note = ins[3].value; scheduleSave(); };
-    row.querySelector('button').onclick = () => { c.weapons.splice(idx,1); renderWeapons(panel, c); scheduleSave(); };
-    wl.appendChild(row);
-  });
-}
+function renderWeapons(panel, c) { const wl = panel.querySelector('.weaponList'); if (!wl) return; wl.innerHTML = ''; (c.weapons||[]).forEach((w, idx) => { const row = document.createElement('div'); row.className = 'wrow'; row.innerHTML = '<input placeholder="武器名" value="'+esc(w.name||'')+'"><input placeholder="技能" value="'+esc(w.skill||'')+'" style="flex:0.6"><input placeholder="伤害" value="'+esc(w.damage||'')+'" style="flex:0.6"><input placeholder="备注" value="'+esc(w.note||'')+'"><button>✕</button>'; const ins = row.querySelectorAll('input'); ins[0].oninput = () => { w.name = ins[0].value; scheduleSave(); }; ins[1].oninput = () => { w.skill = ins[1].value; scheduleSave(); }; ins[2].oninput = () => { w.damage = ins[2].value; scheduleSave(); }; ins[3].oninput = () => { w.note = ins[3].value; scheduleSave(); }; row.querySelector('button').onclick = () => { c.weapons.splice(idx,1); renderWeapons(panel, c); scheduleSave(); }; wl.appendChild(row); }); }
 function bindPanelEvents(panel, c) {
   const sel = panel.querySelector('.occSelect');
   if (c.info.occupation && !OCCUPATIONS[c.info.occupation]) { const opt = document.createElement('option'); opt.value = c.info.occupation; opt.textContent = c.info.occupation + '（自定义）'; sel.insertBefore(opt, sel.firstChild); }
@@ -1604,16 +1565,7 @@ function bindPanelEvents(panel, c) {
   panel.querySelectorAll('input[data-skill]').forEach(el => { el.oninput = () => { c.skills[el.dataset.skill] = parseInt(el.value)||0; scheduleSave(); }; });
   panel.querySelectorAll('[data-bg]').forEach(el => { el.oninput = () => { c.background[el.dataset.bg] = el.value; scheduleSave(); }; });
   panel.querySelectorAll('.curHp, .curMp, .curSan').forEach(el => { const k = el.classList.contains('curHp') ? 'hp' : (el.classList.contains('curMp') ? 'mp' : 'san'); el.oninput = () => { c.cur[k] = parseInt(el.value)||0; scheduleSave(); }; });
-  panel.querySelectorAll('.step').forEach(btn => {
-    btn.onclick = () => {
-      const step = parseInt(btn.dataset.step) || 0; const attrKey = btn.dataset.attr, skillKey = btn.dataset.skill; let inputEl = null;
-      if (attrKey) inputEl = panel.querySelector('input[data-attr="'+attrKey+'"]');
-      if (skillKey) inputEl = panel.querySelector('input[data-skill="'+skillKey+'"]');
-      if (!inputEl) return;
-      let v = parseInt(inputEl.value) || 0; v = Math.max(0, Math.min(99, v + step)); inputEl.value = v;
-      if (attrKey) { c.attributes[attrKey] = v; updateDerived(panel, c); } if (skillKey) { c.skills[skillKey] = v; } scheduleSave();
-    };
-  });
+  panel.querySelectorAll('.step').forEach(btn => { btn.onclick = () => { const step = parseInt(btn.dataset.step) || 0; const attrKey = btn.dataset.attr, skillKey = btn.dataset.skill; let inputEl = null; if (attrKey) inputEl = panel.querySelector('input[data-attr="'+attrKey+'"]'); if (skillKey) inputEl = panel.querySelector('input[data-skill="'+skillKey+'"]'); if (!inputEl) return; let v = parseInt(inputEl.value) || 0; v = Math.max(0, Math.min(99, v + step)); inputEl.value = v; if (attrKey) { c.attributes[attrKey] = v; updateDerived(panel, c); } if (skillKey) { c.skills[skillKey] = v; } scheduleSave(); }; });
   renderWeapons(panel, c);
   panel.querySelector('.btnAddWeapon').onclick = () => { c.weapons.push({name:'',skill:'',damage:'',note:''}); renderWeapons(panel, c); scheduleSave(); };
   panel.querySelector('.btnSaveChar').onclick = () => { saveChars(true); alert('已保存'); };
@@ -1621,50 +1573,17 @@ function bindPanelEvents(panel, c) {
   panel.querySelector('.btnDelChar').onclick = () => { deleteChar(c); };
 }
 function buildPanel(c) { const panel = document.createElement('div'); panel.className = 'char-panel'; panel.dataset.cid = c.id; panel.style.display = 'none'; panel.innerHTML = panelHTML(c); bindPanelEvents(panel, c); return panel; }
-function buildCharUI() {
-  const main = document.getElementById('charMain'); main.innerHTML = ''; charPanels = {};
-  if (!charsData.characters.length) { main.innerHTML = '<p style="color:var(--dim);padding:10px">点「新建角色卡」开始录入。</p>'; renderCharList(); return; }
-  if (!charsData.current || !charsData.characters.find(c => c.id === charsData.current)) charsData.current = charsData.characters[0].id;
-  charsData.characters.forEach(c => { const p = buildPanel(c); main.appendChild(p); charPanels[c.id] = p; });
-  showCurrentPanel(); renderCharList();
-}
+function buildCharUI() { const main = document.getElementById('charMain'); main.innerHTML = ''; charPanels = {}; if (!charsData.characters.length) { main.innerHTML = '<p style="color:var(--dim);padding:10px">点「新建角色卡」开始录入。</p>'; renderCharList(); return; } if (!charsData.current || !charsData.characters.find(c => c.id === charsData.current)) charsData.current = charsData.characters[0].id; charsData.characters.forEach(c => { const p = buildPanel(c); main.appendChild(p); charPanels[c.id] = p; }); showCurrentPanel(); renderCharList(); }
 function showCurrentPanel() { Object.keys(charPanels).forEach(cid => { charPanels[cid].style.display = (cid === charsData.current) ? 'block' : 'none'; }); }
-function renderCharList() {
-  const el = document.getElementById('charList'); el.innerHTML = '';
-  charsData.characters.forEach(c => { const div = document.createElement('div'); div.className = 'char-item' + (c.id === charsData.current ? ' current' : ''); div.textContent = (c.info && c.info.name) || '(未命名)'; div.onclick = () => { charsData.current = c.id; showCurrentPanel(); renderCharList(); saveChars(false); document.getElementById('charMain').scrollTop = 0; }; el.appendChild(div); });
-}
-function deleteChar(c) {
-  if (!confirm('确定删除这张角色卡？')) return;
-  charsData.characters = charsData.characters.filter(x => x.id !== c.id);
-  const panel = charPanels[c.id]; if (panel && panel.parentNode) panel.parentNode.removeChild(panel); delete charPanels[c.id];
-  if (charsData.current === c.id) charsData.current = charsData.characters[0] ? charsData.characters[0].id : null;
-  if (!charsData.characters.length) document.getElementById('charMain').innerHTML = '<p style="color:var(--dim);padding:10px">点「新建角色卡」开始录入。</p>';
-  showCurrentPanel(); renderCharList(); saveChars(false);
-}
+function renderCharList() { const el = document.getElementById('charList'); el.innerHTML = ''; charsData.characters.forEach(c => { const div = document.createElement('div'); div.className = 'char-item' + (c.id === charsData.current ? ' current' : ''); div.textContent = (c.info && c.info.name) || '(未命名)'; div.onclick = () => { charsData.current = c.id; showCurrentPanel(); renderCharList(); saveChars(false); document.getElementById('charMain').scrollTop = 0; }; el.appendChild(div); }); }
+function deleteChar(c) { if (!confirm('确定删除这张角色卡？')) return; charsData.characters = charsData.characters.filter(x => x.id !== c.id); const panel = charPanels[c.id]; if (panel && panel.parentNode) panel.parentNode.removeChild(panel); delete charPanels[c.id]; if (charsData.current === c.id) charsData.current = charsData.characters[0] ? charsData.characters[0].id : null; if (!charsData.characters.length) document.getElementById('charMain').innerHTML = '<p style="color:var(--dim);padding:10px">点「新建角色卡」开始录入。</p>'; showCurrentPanel(); renderCharList(); saveChars(false); }
 async function loadChars() { const r = await fetch('/api/characters'); charsData = await r.json(); buildCharUI(); }
-document.getElementById('btnNewChar').onclick = () => {
-  const main = document.getElementById('charMain'); if (main.querySelector('p')) main.innerHTML = '';
-  const c = emptyChar(); charsData.characters.push(c); charsData.current = c.id;
-  const panel = buildPanel(c); main.appendChild(panel); charPanels[c.id] = panel; showCurrentPanel(); renderCharList(); saveChars(false); main.scrollTop = 0;
-};
+document.getElementById('btnNewChar').onclick = () => { const main = document.getElementById('charMain'); if (main.querySelector('p')) main.innerHTML = ''; const c = emptyChar(); charsData.characters.push(c); charsData.current = c.id; const panel = buildPanel(c); main.appendChild(panel); charPanels[c.id] = panel; showCurrentPanel(); renderCharList(); saveChars(false); main.scrollTop = 0; };
 
-// --- 战斗 ---
 function loadCombat() { try { const c = JSON.parse(localStorage.getItem('cocCombat') || 'null'); if (c) combat = c; } catch(e) {} }
 function saveCombat() { try { localStorage.setItem('cocCombat', JSON.stringify(combat)); } catch(e) {} }
 function sortedParts() { return combat.participants.slice().sort((a,b) => b.dex - a.dex); }
-function renderCombat() {
-  const list = document.getElementById('combatList'); list.innerHTML = ''; const sorted = sortedParts();
-  document.getElementById('combatRound').textContent = '第 ' + combat.round + ' 轮';
-  const acting = sorted[combat.turnIndex]; document.getElementById('combatNow').textContent = acting ? ('当前行动：' + acting.name) : '';
-  sorted.forEach((p, i) => {
-    const div = document.createElement('div'); div.className = 'cpart' + (i === combat.turnIndex ? ' cur' : '');
-    div.innerHTML = '<span class="cname">'+(i+1)+'. '+esc(p.name)+'（DEX '+p.dex+'）</span><span class="chp">HP '+p.hp+'/'+p.hpMax+'</span>';
-    const minus = document.createElement('button'); minus.textContent = 'HP-'; minus.onclick = () => { p.hp = Math.max(0, p.hp-1); saveCombat(); renderCombat(); };
-    const plus = document.createElement('button'); plus.textContent = 'HP+'; plus.onclick = () => { p.hp = Math.min(p.hpMax, p.hp+1); saveCombat(); renderCombat(); };
-    const rm = document.createElement('button'); rm.textContent = '×'; rm.onclick = () => { combat.participants = combat.participants.filter(x => x !== p); saveCombat(); renderCombat(); };
-    div.appendChild(minus); div.appendChild(plus); div.appendChild(rm); list.appendChild(div);
-  });
-}
+function renderCombat() { const list = document.getElementById('combatList'); list.innerHTML = ''; const sorted = sortedParts(); document.getElementById('combatRound').textContent = '第 ' + combat.round + ' 轮'; const acting = sorted[combat.turnIndex]; document.getElementById('combatNow').textContent = acting ? ('当前：' + acting.name) : ''; sorted.forEach((p, i) => { const div = document.createElement('div'); div.className = 'cpart' + (i === combat.turnIndex ? ' cur' : ''); div.innerHTML = '<span class="cname">'+(i+1)+'. '+esc(p.name)+'（DEX '+p.dex+'）</span><span class="chp">HP '+p.hp+'/'+p.hpMax+'</span>'; const minus = document.createElement('button'); minus.textContent = 'HP-'; minus.onclick = () => { p.hp = Math.max(0, p.hp-1); saveCombat(); renderCombat(); }; const plus = document.createElement('button'); plus.textContent = 'HP+'; plus.onclick = () => { p.hp = Math.min(p.hpMax, p.hp+1); saveCombat(); renderCombat(); }; const rm = document.createElement('button'); rm.textContent = '×'; rm.onclick = () => { combat.participants = combat.participants.filter(x => x !== p); saveCombat(); renderCombat(); }; div.appendChild(minus); div.appendChild(plus); div.appendChild(rm); list.appendChild(div); }); }
 document.getElementById('btnCombat').onclick = () => { document.getElementById('combatModal').style.display = 'block'; renderCombat(); };
 document.getElementById('btnCloseCombat').onclick = () => { document.getElementById('combatModal').style.display = 'none'; };
 document.getElementById('btnAddPart').onclick = () => { const name = document.getElementById('cAddName').value.trim(); const dex = parseInt(document.getElementById('cAddDex').value) || 0; const hp = parseInt(document.getElementById('cAddHp').value) || 10; if (!name) return; combat.participants.push({name:name, dex:dex, hp:hp, hpMax:hp}); document.getElementById('cAddName').value = ''; document.getElementById('cAddDex').value = ''; document.getElementById('cAddHp').value = ''; saveCombat(); renderCombat(); };
@@ -1673,26 +1592,11 @@ document.getElementById('btnNextTurn').onclick = () => { const n = combat.partic
 document.getElementById('btnNextRound').onclick = () => { combat.round++; combat.turnIndex = 0; saveCombat(); renderCombat(); };
 document.getElementById('btnClearCombat').onclick = () => { if (!confirm('清空战斗？')) return; combat = {round:1, turnIndex:0, participants:[]}; saveCombat(); renderCombat(); };
 
-// --- 伙伴/模组/存档 ---
-async function loadPartner() {
-  const r = await fetch('/api/partner'); const p = await r.json();
-  document.getElementById('partnerEnabled').value = p.enabled ? '1' : '0';
-  const sel = document.getElementById('partnerChar'); sel.innerHTML = '';
-  charsData.characters.forEach(c => { const opt = document.createElement('option'); opt.value = c.id; opt.textContent = ((c.info && c.info.name) || '(未命名)') + (c.id === charsData.current ? '（当前玩家卡）' : ''); sel.appendChild(opt); });
-  sel.value = p.char_id || ''; document.getElementById('partnerPersona').value = p.persona || '';
-}
+async function loadPartner() { const r = await fetch('/api/partner'); const p = await r.json(); document.getElementById('partnerEnabled').value = p.enabled ? '1' : '0'; const sel = document.getElementById('partnerChar'); sel.innerHTML = ''; charsData.characters.forEach(c => { const opt = document.createElement('option'); opt.value = c.id; opt.textContent = ((c.info && c.info.name) || '(未命名)') + (c.id === charsData.current ? '（当前玩家卡）' : ''); sel.appendChild(opt); }); sel.value = p.char_id || ''; document.getElementById('partnerPersona').value = p.persona || ''; }
 document.getElementById('partnerSaveBtn').onclick = async () => { const p = { enabled: document.getElementById('partnerEnabled').value === '1', char_id: document.getElementById('partnerChar').value, persona: document.getElementById('partnerPersona').value }; await fetch('/api/partner', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(p)}); alert('伙伴设置已保存'); };
-async function loadModule() {
-  const r = await fetch('/api/module'); const m = await r.json();
-  document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）';
-  try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {}
-}
+async function loadModule() { const r = await fetch('/api/module'); const m = await r.json(); document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）'; try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {} }
 document.getElementById('btnSaveModule').onclick = async () => { const text = document.getElementById('moduleText').value; await fetch('/api/module/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); alert('模组已保存到当前团'); };
-document.getElementById('btnPrepareModule').onclick = async () => {
-  document.getElementById('moduleNotes').textContent = '正在生成带团手册...';
-  const r = await fetch('/api/module/prepare', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json();
-  if (data.ok) { document.getElementById('moduleNotes').textContent = data.notes; alert('已生成'); } else { document.getElementById('moduleNotes').textContent = '生成失败：' + (data.error || '未知错误'); }
-};
+document.getElementById('btnPrepareModule').onclick = async () => { document.getElementById('moduleNotes').textContent = '正在生成带团手册...'; const r = await fetch('/api/module/prepare', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (data.ok) { document.getElementById('moduleNotes').textContent = data.notes; alert('已生成'); } else { document.getElementById('moduleNotes').textContent = '生成失败：' + (data.error || '未知错误'); } };
 async function loadSaves() {
   const r = await fetch('/api/saves'); const data = await r.json();
   const el = document.getElementById('saveList'); el.innerHTML = '';
@@ -1702,23 +1606,17 @@ async function loadSaves() {
     const info = document.createElement('div'); info.className = 'info';
     let modLine = s.has_module ? ('📘 模组：' + esc(s.module_preview || '（有内容）')) : '（无模组）';
     info.innerHTML = '<b>' + esc(s.name) + (s.current ? ' （当前）' : '') + '</b><span>' + esc(s.time) + '</span><span>' + s.count + '条消息</span>' + (s.summary ? '<br><span>' + esc(s.summary) + '</span>' : '') + '<span class="mod">' + modLine + '</span>';
-    const sw = document.createElement('button'); sw.textContent = s.current ? '当前' : '切换'; if (s.current) sw.disabled = true;
-    sw.onclick = async () => { await fetch('/api/saves/switch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); location.reload(); };
-    const mo = document.createElement('button'); mo.textContent = '📖模组';
-    mo.onclick = async () => { if (!s.current) { await fetch('/api/saves/switch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); } location.href = ''; setTimeout(() => {}, 50); await new Promise(res => setTimeout(res, 300)); showPage('Module'); loadModule(); };
-    const rn = document.createElement('button'); rn.textContent = '重命名';
-    rn.onclick = async () => { const nn = prompt('新名称', s.name); if (nn === null) return; await fetch('/api/saves/rename', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id, name:nn})}); loadSaves(); };
-    const dl = document.createElement('button'); dl.className = 'del'; dl.textContent = '删除';
-    dl.onclick = async () => { if (!confirm('确定删除存档「' + s.name + '」？（记忆和模组都会删除）')) return; await fetch('/api/saves/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); location.reload(); };
+    const sw = document.createElement('button'); sw.textContent = s.current ? '当前' : '切换'; if (s.current) sw.disabled = true; sw.onclick = async () => { await fetch('/api/saves/switch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); location.reload(); };
+    const mo = document.createElement('button'); mo.textContent = '📖模组'; mo.onclick = async () => { if (!s.current) { await fetch('/api/saves/switch', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); } await new Promise(res => setTimeout(res, 250)); goPage('Module'); };
+    const rn = document.createElement('button'); rn.textContent = '重命名'; rn.onclick = async () => { const nn = prompt('新名称', s.name); if (nn === null) return; await fetch('/api/saves/rename', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id, name:nn})}); loadSaves(); };
+    const dl = document.createElement('button'); dl.className = 'del'; dl.textContent = '删除'; dl.onclick = async () => { if (!confirm('确定删除存档「' + s.name + '」？（记忆和模组都会删除）')) return; await fetch('/api/saves/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:s.id})}); location.reload(); };
     div.appendChild(info); div.appendChild(sw); div.appendChild(mo); div.appendChild(rn); div.appendChild(dl); el.appendChild(div);
   });
 }
 document.getElementById('btnSaveNew').onclick = async () => { const name = document.getElementById('saveName').value.trim(); await fetch('/api/saves/new', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name})}); location.reload(); };
-document.getElementById('btnExport').onclick = async () => {
-  const r = await fetch('/api/export'); const data = await r.json();
-  const blob = new Blob([data.text || ''], {type:'text/plain;charset=utf-8'}); const url = URL.createObjectURL(blob); const a = document.createElement('a');
-  a.href = url; a.download = '跑团记录_' + new Date().toISOString().slice(0,10) + '.txt'; a.click(); URL.revokeObjectURL(url);
-};
+document.getElementById('btnExport').onclick = async () => { const r = await fetch('/api/export'); const data = await r.json(); const blob = new Blob([data.text || ''], {type:'text/plain;charset=utf-8'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = '跑团记录_' + new Date().toISOString().slice(0,10) + '.txt'; a.click(); URL.revokeObjectURL(url); };
+document.getElementById('btnBackup').onclick = async () => { const r = await fetch('/api/backup'); const data = await r.json(); const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'CoC备份_' + new Date().toISOString().slice(0,10) + '.json'; a.click(); URL.revokeObjectURL(url); };
+document.getElementById('btnRestore').onchange = async (e) => { const file = e.target.files[0]; if (!file) return; if (!confirm('导入会覆盖当前所有数据（团、角色卡、模组等），确定？')) { e.target.value = ''; return; } const text = await file.text(); let obj; try { obj = JSON.parse(text); } catch(err) { alert('文件不是有效的备份'); e.target.value = ''; return; } const r = await fetch('/api/restore', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(obj)}); const data = await r.json(); if (data.ok) { alert('已恢复，即将刷新'); location.reload(); } else { alert('恢复失败：' + (data.error||'未知')); e.target.value = ''; } };
 async function loadCurrentTeamName() { try { const r = await fetch('/api/saves'); const d = await r.json(); const cur = (d.saves||[]).find(s => s.current); document.getElementById('curTeam').textContent = cur ? ('· ' + cur.name) : ''; } catch(e) {} }
 
 function esc(s) { return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -1728,6 +1626,8 @@ document.getElementById('btnKpReply').onclick = kpReply;
 document.getElementById('btnKpReroll').onclick = kpReroll;
 document.getElementById('btnPartner').onclick = partnerAct;
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+
+if ('serviceWorker' in navigator) { window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(()=>{}); }); }
 
 (async () => {
   loadAppearance(); bindAppearanceControls(); buildThemeButtons(); loadCombat();
@@ -1746,11 +1646,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _raw(self, text, ctype):
+        data = text.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             data = HTML_PAGE.encode("utf-8")
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        elif self.path == "/manifest.json": self._raw(json.dumps(MANIFEST_JSON, ensure_ascii=False), "application/manifest+json; charset=utf-8")
+        elif self.path == "/sw.js": self._raw(SW_JS, "application/javascript; charset=utf-8")
+        elif self.path == "/icon.svg": self._raw(ICON_SVG, "image/svg+xml")
         elif self.path == "/api/config": self._json(load_config())
         elif self.path == "/api/meta": self._json({"skills": SKILLS_LIST, "occupations": OCCUPATIONS})
         elif self.path == "/api/characters": self._json(load_chars())
@@ -1760,6 +1671,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/partner": self._json(load_partner())
         elif self.path == "/api/board": self._json(load_board())
         elif self.path == "/api/export": self._json(api_export())
+        elif self.path == "/api/backup": self._json(build_backup())
         elif self.path == "/api/kp_persona": self._json(get_kp_persona())
         else: self._json({"error": "not found"}, 404)
 
@@ -1785,6 +1697,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/module/prepare": self._json(prepare_module(load_config()))
         elif self.path == "/api/board": save_board(data); self._json({"ok": True})
         elif self.path == "/api/kp_persona": self._json(set_kp_persona(data.get("persona", "")))
+        elif self.path == "/api/restore": self._json(restore_backup(data))
         else: self._json({"error": "not found"}, 404)
 
     def log_message(self, *args): pass
@@ -1798,13 +1711,13 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第二十二版 v22）")
-    print(f"  电脑访问：http://localhost:{PORT}")
-    if ip: print(f"  手机访问：http://{ip}:{PORT}  (需同一WiFi)")
+    print("  CoC AI 跑团助手 已启动（第二十三版 v23）")
+    print(f"  本机/容器端口：{PORT}")
+    if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
     print("=" * 46)
     try: HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
     except OSError as e:
         print(f"启动失败：{e}")
-        print("通常是端口 8000 被占用。")
+        print("通常是端口被占用。")
         input("按回车退出...")
