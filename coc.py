@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第二十七版(v27)：双视角记忆 / 调查板仅玩家可见 / 进度追踪
+# CoC AI 跑团助手 第二十八版(v28)：步进器替代滑块 / 本地背景图 / 双记忆注入 / 手机加号菜单
 # 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
@@ -534,10 +534,11 @@ def build_board_text():
 
 def get_messages():
     msgs = [{"role": "system", "content": build_system_prompt()}]
-    # KP 专属记忆（可含剧透/真相），只有 KP 能看到
-    mem = get_memory().get("kp", "").strip()
-    if mem:
-        msgs.append({"role": "system", "content": "【KP的秘密记忆 —— 玩家不可见，包含模组真相、伏笔、幕后信息。请牢记并在带团时保持前后一致，但绝不要直接向玩家透露未经揭示的内容】\n" + mem})
+    mem = get_memory()
+    if mem.get("pl", "").strip():
+        msgs.append({"role": "system", "content": "【玩家已经掌握的情报】\n" + mem["pl"].strip() + "\n\n以上是玩家已经知道的内容。不要重复向玩家告知这些信息，也不要假设玩家知道这以外的事。"})
+    if mem.get("kp", "").strip():
+        msgs.append({"role": "system", "content": "【KP的秘密记忆 —— 仅KP可见，包含模组真相、伏笔、幕后信息。请牢记并在带团时保持前后一致，但绝不要直接向玩家透露尚未揭示的内容】\n" + mem["kp"].strip()})
     module_notes = load_module()["notes"].strip()
     if module_notes:
         msgs.append({"role": "system", "content": "【本次模组的KP带团手册】\n" + module_notes + "\n\n请严格按照本手册带团：CG部分原样念给玩家、执行所有强制检定、线索等玩家调查后再揭示、不要偏离模组剧情。"})
@@ -1108,7 +1109,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v27</title>
+<title>CoC AI 跑团助手 v28</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#ffffff; --soft:#f6f6f6; --line:#ececec; --text:#111111; --dim:#8e8e8e;
@@ -1121,6 +1122,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   }
   *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
   svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  input[type=range]{display:none}
   body{background:var(--bg);color:var(--text);font-family:var(--font-family);height:100vh;height:100dvh;overflow:hidden;font-size:var(--font-size);-webkit-font-smoothing:antialiased;background-size:cover;background-position:center;background-attachment:fixed}
   #bgDim{position:fixed;inset:0;pointer-events:none;z-index:0}
   #app{display:flex;height:100vh;height:100dvh;position:relative;z-index:1;overflow:hidden}
@@ -1139,9 +1141,11 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .side-bottom button:hover{color:var(--text);border-color:#d6d6d6}
   #main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg);overflow:hidden}
   header{height:54px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-  .brand{display:flex;align-items:baseline;gap:10px;min-width:0}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
   .brand h1{font-size:15px;font-weight:700;letter-spacing:.6px;white-space:nowrap}
   .brand .team{font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40vw}
+  .mobmenu{display:none;width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:#555;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}
+  .mobmenu svg{width:18px;height:18px}
   .hdbtns button{width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:#555;display:flex;align-items:center;justify-content:center;cursor:pointer}
   .hdbtns button:hover{background:var(--soft)}
   .hdbtns svg{width:17px;height:17px}
@@ -1173,6 +1177,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .ibtn{width:40px;height:40px;flex-shrink:0;background:var(--panel);color:#666;border:1px solid var(--line);border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s}
   .ibtn:hover{background:var(--soft)}
   .ibtn svg{width:18px;height:18px}
+  #btnPlus{display:none}
   #btnKpReply{width:44px;height:44px;flex-shrink:0;border:none;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
   #btnKpReply svg{width:16px;height:16px;margin-left:2px}
   body.skin-ins #btnKpReply{background-image:var(--ins)}
@@ -1224,9 +1229,9 @@ HTML_PAGE = r'''<!DOCTYPE html>
   /* 存档 / 模组 / 面板 */
   .save-panel,.module-panel{max-width:720px;margin:0 auto;width:100%;min-width:0}
   .save-panel h2,.module-panel h2{font-size:14px;font-weight:700;letter-spacing:.5px;margin-bottom:14px}
-  .save-actions{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .save-actions{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;align-items:center}
   .save-actions input{flex:1;min-width:150px;background:var(--soft);border:1px solid transparent;color:var(--text);padding:10px 14px;border-radius:12px;font-size:13px;outline:none}
-  .save-actions button,.save-actions label.btn{background:var(--accent);color:#fff;border:none;padding:10px 16px;border-radius:20px;cursor:pointer;white-space:nowrap;font-size:13px;display:inline-flex;align-items:center;font-family:inherit}
+  .save-actions button,.save-actions label.sec{background:var(--accent);color:#fff;border:none;padding:10px 16px;border-radius:20px;cursor:pointer;white-space:nowrap;font-size:13px;line-height:1.2;display:inline-flex;align-items:center;font-family:inherit;justify-content:center}
   .save-actions button.sec,.save-actions label.sec{background:none;color:#555;border:1px solid var(--line);border-radius:20px}
   .save-item{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px;margin-bottom:8px;flex-wrap:wrap}
   .save-item.cur{border-color:#111}
@@ -1243,21 +1248,22 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .module-step>label:first-child{margin-top:0}
   .module-step textarea{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:11px 13px;border-radius:12px;font-size:13px;resize:vertical;outline:none;font-family:inherit;line-height:1.7;height:130px}
   .module-step select{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;outline:none;font-family:inherit}
-  .module-step button{margin-top:12px;background:var(--accent);color:#fff;border:none;padding:9px 18px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
+  .module-step button{background:var(--accent);color:#fff;border:none;padding:9px 18px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit;margin-top:12px}
   body.skin-ins .module-step>button{background-image:var(--ins)}
-  .module-step input[type=range]{width:100%;accent-color:#111;margin-top:2px}
-  body.skin-ins .module-step input[type=range]{accent-color:#dc2743}
-  .module-step .val{color:var(--text);font-weight:600}
-  .module-step input[type=text]{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;outline:none;font-family:inherit}
-  .colorgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-  .colorgrid input[type=color]{width:100%;height:34px;border:1px solid var(--line);border-radius:9px;background:none;padding:2px;cursor:pointer}
   #moduleNotes{margin-top:10px;white-space:pre-wrap;font-size:13px;line-height:1.8;background:var(--soft);border-radius:12px;padding:12px 14px;min-height:60px;max-height:420px;overflow-y:auto;word-break:break-word}
   #partnerSaveBtn,#btnSaveKpPersona{background:var(--accent);color:#fff;border:none;padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
   body.skin-ins #partnerSaveBtn,body.skin-ins #btnSaveKpPersona{background-image:var(--ins)}
-  .btn-secondary{background:none;color:#555;border:1px solid var(--line);padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;margin-top:10px;font-family:inherit}
-  /* 主题卡片（纯文字，无预览条） */
+  .btn-secondary{background:none;color:#555;border:1px solid var(--line);padding:10px 18px;border-radius:20px;cursor:pointer;font-size:13px;margin-top:10px;font-family:inherit}
+  /* 步进器行（替代滑块） */
+  .setrow{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+  .setrow:last-child{border-bottom:none}
+  .setrow .sl{color:#555}
+  .setrow .stepper{display:flex;align-items:center;gap:8px}
+  .setrow .stepper button{width:30px;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:#555;cursor:pointer;font-size:14px;margin:0}
+  .setrow .stepper .val{min-width:56px;text-align:center;font-weight:600;color:var(--text)}
+  /* 主题卡片 */
   .skins{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .skin-card{border:1px solid var(--line);border-radius:14px;padding:14px 14px;cursor:pointer;background:var(--panel);transition:border-color .15s}
+  .skin-card{border:1px solid var(--line);border-radius:14px;padding:14px;cursor:pointer;background:var(--panel);transition:border-color .15s}
   .skin-card:hover{border-color:#d0d0d0}
   .skin-card.sel{border-color:#111;box-shadow:inset 0 0 0 1px #111}
   body.skin-ins .skin-card.sel{border-color:#dc2743;box-shadow:inset 0 0 0 1px #dc2743}
@@ -1321,18 +1327,19 @@ HTML_PAGE = r'''<!DOCTYPE html>
   #drawer button.active{background:var(--soft);color:var(--text);font-weight:600}
   #drawer button svg{width:17px;height:17px}
   #drawer button.danger{color:#c0392b;margin-top:12px;border-top:1px solid var(--line);border-radius:0;padding-top:18px}
-  /* 底部导航 */
-  .bottom-nav{display:none}
+  .drawer-sep{height:1px;background:var(--line);margin:8px 8px}
   @media (max-width:760px){
     #sidebar{display:none}
-    #main{padding-bottom:calc(52px + env(safe-area-inset-bottom))}
+    .mobmenu{display:flex}
+    #btnPlus{display:flex}
+    #btnStatus{display:none}
     .char-wrap{flex-direction:column}
     .char-side{width:100%;border-right:none;border-bottom:1px solid var(--line);max-height:150px;padding:14px 14px 10px}
     .char-main{padding:14px 14px 24px}
     .skillgrid{grid-template-columns:repeat(2,1fr)}
     .grid{grid-template-columns:repeat(2,1fr)}
     #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView{padding:14px}
-    header{padding:0 14px;height:50px}
+    header{padding:0 12px;height:50px}
     .brand h1{font-size:14px}
     #chat{padding:16px 14px 8px}
     footer{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
@@ -1342,12 +1349,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
     #btnKpReply{width:40px;height:40px}
     #inputRow{gap:6px}
     #help{font-size:9px;margin-top:6px}
-    .colorgrid{grid-template-columns:repeat(2,1fr)}
-    .bottom-nav{display:flex;position:fixed;left:0;right:0;bottom:0;height:calc(52px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:var(--panel);border-top:1px solid var(--line);z-index:130}
-    .bottom-nav button{flex:1;background:none;border:none;color:#b0b0b0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:10px;cursor:pointer;transition:color .15s;font-family:inherit;letter-spacing:.3px;padding:0}
-    .bottom-nav button svg{width:21px;height:21px}
-    .bottom-nav button.active{color:var(--accent)}
-    .bottom-nav button span.lbl{line-height:1}
+    .setrow{padding:9px 0}
   }
 </style>
 </head>
@@ -1372,7 +1374,10 @@ HTML_PAGE = r'''<!DOCTYPE html>
 
   <div id="main">
     <header>
-      <div class="brand"><h1>CoC 跑团助手</h1><span class="team" id="curTeam"></span></div>
+      <div class="brand">
+        <button class="mobmenu" id="btnMobileMenu" title="菜单"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <h1>CoC 跑团助手</h1><span class="team" id="curTeam"></span>
+      </div>
       <div class="hdbtns"><button id="btnSetup" title="设置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.2 14.6a1.5 1.5 0 0 0 .3 1.6l.1.1a1.9 1.9 0 1 1-2.7 2.7l-.1-.1a1.5 1.5 0 0 0-2.5 1v.2a1.9 1.9 0 1 1-3.8 0v-.1a1.5 1.5 0 0 0-2.5-1.1l-.1.1a1.9 1.9 0 1 1-2.7-2.7l.1-.1a1.5 1.5 0 0 0-1-2.5H4.2a1.9 1.9 0 1 1 0-3.8h.1a1.5 1.5 0 0 0 1.1-2.5l-.1-.1a1.9 1.9 0 1 1 2.7-2.7l.1.1a1.5 1.5 0 0 0 2.5-1V4.2a1.9 1.9 0 1 1 3.8 0v.1a1.5 1.5 0 0 0 2.5 1.1l.1-.1a1.9 1.9 0 1 1 2.7 2.7l-.1.1a1.5 1.5 0 0 0 1 2.5h.2a1.9 1.9 0 1 1 0 3.8h-.1a1.5 1.5 0 0 0-1.4 1.1z"/></svg></button></div>
     </header>
 
@@ -1391,6 +1396,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
       <div id="chat"></div>
       <footer>
         <div id="inputRow">
+          <button id="btnPlus" class="ibtn" title="更多功能"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <button id="btnPartner" class="ibtn" title="让伙伴发言"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M18.5 8v5M16 10.5h5"/></svg></button>
           <button id="btnStatus" class="ibtn" title="状态 / 战斗"><svg viewBox="0 0 24 24"><path d="M12 3l7.5 3v6c0 4.6-3.2 7.5-7.5 8.6C7.7 19.5 4.5 16.6 4.5 12V6z"/></svg></button>
           <textarea id="input" rows="1"></textarea>
@@ -1420,22 +1426,22 @@ HTML_PAGE = r'''<!DOCTYPE html>
 
     <div id="memoryView">
       <div class="module-panel">
-        <h2>记忆 · 双视角</h2>
+        <h2>记忆 · 双视角（两份都会交给 KP）</h2>
         <div class="tabs">
-          <button class="tab active" data-tab="kp">KP 记忆（可含剧透）</button>
-          <button class="tab" data-tab="pl">玩家记忆（无剧透）</button>
+          <button class="tab active" data-tab="pl">玩家已知情报（无剧透）</button>
+          <button class="tab" data-tab="kp">KP 秘密记忆（含剧透）</button>
         </div>
-        <div class="module-step" id="memKpBox">
-          <label>给 KP 看的记忆</label>
-          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">可以写模组真相、幕后、伏笔、秘密、NPC 真实身份。这部分每次回复都会注入给 KP，但 KP 不会直接告诉玩家。</p>
-          <textarea id="memKp" style="height:240px" placeholder="例如：管家其实是邪教成员，地下室藏着仪式书；第三晚会有怪物出现..."></textarea>
-          <button id="btnSaveMemKp">保存 KP 记忆</button>
+        <div class="module-step" id="memPlBox">
+          <label>给 KP 看的「玩家已知情报」</label>
+          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">写玩家目前已经知道的事。KP 会据此避免重复告知，也不会误以为玩家知道更多。这一页你随时可以看，没有剧透。</p>
+          <textarea id="memPl" style="height:220px" placeholder="例如：已经见过法医、拿到一把生锈的钥匙、听说码头最近有人失踪..."></textarea>
+          <button id="btnSaveMemPl">保存</button>
         </div>
-        <div class="module-step" id="memPlBox" style="display:none">
-          <label>给玩家看的记忆</label>
-          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">只能写玩家已经知道的内容，严禁写模组未公开的秘密或任何剧透。这部分只给你自己看，不会发给 KP。</p>
-          <textarea id="memPl" style="height:240px" placeholder="例如：已经见过法医、拿到一把生锈的钥匙、听说码头最近有人失踪..."></textarea>
-          <button id="btnSaveMemPl">保存玩家记忆</button>
+        <div class="module-step" id="memKpBox" style="display:none">
+          <label>给 KP 看的「秘密记忆」</label>
+          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">写模组真相、幕后、伏笔、NPC 真实身份。KP 每次回复都会看到，但不会直接告诉玩家。</p>
+          <textarea id="memKp" style="height:220px" placeholder="例如：管家其实是邪教成员，地下室藏着仪式书；第三晚会有怪物出现..."></textarea>
+          <button id="btnSaveMemKp">保存</button>
         </div>
       </div>
     </div>
@@ -1488,30 +1494,23 @@ HTML_PAGE = r'''<!DOCTYPE html>
           <p style="font-size:11px;color:var(--dim);margin-top:8px;line-height:1.7">切换主题会把下面的配色重置为该主题默认值，之后可以再自己细调。</p>
         </div>
         <div class="module-step">
-          <label>字体大小　<span class="val" id="fsVal">15</span> px</label>
-          <input type="range" id="fontSize" min="12" max="24" step="1">
           <label>字体</label>
-          <select id="fontFamily"></select>
-          <label>行高　<span class="val" id="lhVal">1.75</span></label>
-          <input type="range" id="lineHeight" min="1.2" max="2.4" step="0.05">
-          <label>打字机效果（KP 逐字显示）</label>
-          <select id="typewriter"><option value="1">开启</option><option value="0">关闭</option></select>
+          <select id="fontFamily" style="margin-bottom:4px"></select>
+          <div class="setrow"><span class="sl">字号</span><div class="stepper"><button data-adj="fontSize" data-step="-1">−</button><span class="val" id="fsVal">15</span><button data-adj="fontSize" data-step="1">＋</button></div></div>
+          <div class="setrow"><span class="sl">行高</span><div class="stepper"><button data-adj="lineHeight" data-step="-0.05">−</button><span class="val" id="lhVal">1.75</span><button data-adj="lineHeight" data-step="0.05">＋</button></div></div>
+          <div class="setrow"><span class="sl">打字机效果</span><select id="typewriter" style="width:auto;min-width:92px"><option value="1">开启</option><option value="0">关闭</option></select></div>
         </div>
         <div class="module-step">
           <label>气泡</label>
-          <label>圆角　<span class="val" id="radVal">16</span> px</label>
-          <input type="range" id="radius" min="0" max="26" step="1">
-          <label>宽度　<span class="val" id="mwVal">86</span> %</label>
-          <input type="range" id="msgWidth" min="55" max="100" step="1">
-          <label>间距　<span class="val" id="mgVal">12</span> px</label>
-          <input type="range" id="msgGap" min="4" max="28" step="1">
-          <label>不透明度　<span class="val" id="opVal">1</span></label>
-          <input type="range" id="opacity" min="0.5" max="1" step="0.05">
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);margin-top:10px"><input type="checkbox" id="userGradient" style="width:auto">我的气泡使用渐变色</label>
+          <div class="setrow"><span class="sl">圆角</span><div class="stepper"><button data-adj="radius" data-step="-1">−</button><span class="val" id="radVal">16</span><button data-adj="radius" data-step="1">＋</button></div></div>
+          <div class="setrow"><span class="sl">宽度</span><div class="stepper"><button data-adj="msgWidth" data-step="-1">−</button><span class="val" id="mwVal">86</span><button data-adj="msgWidth" data-step="1">＋</button></div></div>
+          <div class="setrow"><span class="sl">间距</span><div class="stepper"><button data-adj="msgGap" data-step="-1">−</button><span class="val" id="mgVal">12</span><button data-adj="msgGap" data-step="1">＋</button></div></div>
+          <div class="setrow"><span class="sl">不透明度</span><div class="stepper"><button data-adj="opacity" data-step="-0.05">−</button><span class="val" id="opVal">1.00</span><button data-adj="opacity" data-step="0.05">＋</button></div></div>
+          <div class="setrow"><span class="sl">我的气泡用渐变</span><input type="checkbox" id="userGradient"></div>
         </div>
         <div class="module-step">
           <label>配色</label>
-          <div class="colorgrid">
+          <div class="colorgrid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
             <div class="field"><label>背景色</label><input type="color" id="cBg"></div>
             <div class="field"><label>面板色</label><input type="color" id="cPanel"></div>
             <div class="field"><label>文字色</label><input type="color" id="cText"></div>
@@ -1524,31 +1523,34 @@ HTML_PAGE = r'''<!DOCTYPE html>
           </div>
         </div>
         <div class="module-step">
-          <label>背景图（可留空）</label>
-          <input type="text" id="bgImage" placeholder="https://...jpg">
-          <label>背景暗化　<span class="val" id="dimVal">0</span> %</label>
-          <input type="range" id="bgDim" min="0" max="80" step="5">
+          <label>背景图</label>
+          <p style="font-size:11px;color:var(--dim);margin-bottom:8px">从手机相册 / 电脑里直接选一张图，会自动压缩后保存在本机。</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn-secondary" id="btnPickBg" style="margin-top:0">选择本地图片</button>
+            <button class="btn-secondary" id="btnClearBg" style="margin-top:0">清除背景图</button>
+          </div>
+          <input type="file" id="bgFile" accept="image/*" style="display:none">
+          <div class="setrow" style="margin-top:8px"><span class="sl">背景暗化</span><div class="stepper"><button data-adj="bgDim" data-step="-5">−</button><span class="val" id="dimVal">0</span><button data-adj="bgDim" data-step="5">＋</button></div></div>
         </div>
         <button id="btnResetAppearance" class="btn-secondary">恢复默认</button>
       </div>
     </div>
-
-    <nav class="bottom-nav" id="bottomNav">
-      <button data-nav="Chat" class="active"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg><span class="lbl">跑团</span></button>
-      <button data-nav="Char"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg><span class="lbl">角色卡</span></button>
-      <button data-nav="Board"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 10h17M10 10v9.5"/></svg><span class="lbl">调查板</span></button>
-      <button data-nav="Memory"><svg viewBox="0 0 24 24"><path d="M12 3.5a6.5 6.5 0 0 1 6.5 6.5c0 2.4-1.3 3.6-2 4.4V19h-9v-4.6c-.7-.8-2-2-2-4.4A6.5 6.5 0 0 1 12 3.5z"/><path d="M9.5 21.5h5"/></svg><span class="lbl">记忆</span></button>
-      <button data-nav="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span class="lbl">更多</span></button>
-    </nav>
   </div>
 </div>
 
 <div id="drawerMask"></div>
 <div id="drawer">
-  <h3>更多</h3>
+  <h3>菜单</h3>
+  <button id="drawerPartner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M18.5 8v5M16 10.5h5"/></svg>让伙伴发言</button>
+  <button id="drawerStatus"><svg viewBox="0 0 24 24"><path d="M12 3l7.5 3v6c0 4.6-3.2 7.5-7.5 8.6C7.7 19.5 4.5 16.6 4.5 12V6z"/></svg>状态 / 战斗</button>
+  <div class="drawer-sep"></div>
+  <button data-nav="Chat"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>跑团</button>
+  <button data-nav="Char"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg>角色卡</button>
+  <button data-nav="Board"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 10h17M10 10v9.5"/></svg>调查板</button>
+  <button data-nav="Memory"><svg viewBox="0 0 24 24"><path d="M12 3.5a6.5 6.5 0 0 1 6.5 6.5c0 2.4-1.3 3.6-2 4.4V19h-9v-4.6c-.7-.8-2-2-2-4.4A6.5 6.5 0 0 1 12 3.5z"/><path d="M9.5 21.5h5"/></svg>记忆</button>
   <button data-nav="Module"><svg viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5z"/><path d="M9 3v18"/></svg>模组</button>
   <button data-nav="KpPersona"><svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5"/><path d="M3.5 10.5h17"/></svg>KP 人设</button>
-  <button data-nav="Partner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M18.5 8v5M16 10.5h5"/></svg>伙伴</button>
+  <button data-nav="Partner"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19.5a6 6 0 0 1 12 0"/></svg>伙伴</button>
   <button data-nav="Save"><svg viewBox="0 0 24 24"><path d="M4 7.5A2 2 0 0 1 6 5.5h3.6l1.8 2H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>存档 / 团</button>
   <button data-nav="Appearance"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg>外观</button>
   <button id="btnResetDrawer" class="danger">新开一团</button>
@@ -1603,13 +1605,22 @@ const DEFAULT_APPEARANCE = {
   userBubble:'#111111', userText:'#ffffff', kpBubble:'#f4f4f4', kpText:'#111111',
   partnerBubble:'#ffffff', partnerText:'#111111', bgImage:'', bgDim:0
 };
+const ADJ = {
+  fontSize:{min:12,max:24,step:1,dec:0},
+  lineHeight:{min:1.2,max:2.4,step:0.05,dec:2},
+  radius:{min:0,max:26,step:1,dec:0},
+  msgWidth:{min:55,max:100,step:1,dec:0},
+  msgGap:{min:4,max:28,step:1,dec:0},
+  opacity:{min:0.5,max:1,step:0.05,dec:2},
+  bgDim:{min:0,max:80,step:5,dec:0}
+};
 let appearance = Object.assign({}, DEFAULT_APPEARANCE);
 
 function loadAppearance() {
   try { const s = JSON.parse(localStorage.getItem('cocAppearance') || '{}'); appearance = Object.assign({}, DEFAULT_APPEARANCE, s); }
   catch(e) { appearance = Object.assign({}, DEFAULT_APPEARANCE); }
   if (!SKIN_DEFAULTS[appearance.skin]) appearance.skin = 'mono';
-  applyAppearance();
+  applyAppearance(); updateAdjLabels();
 }
 function applyAppearance() {
   const r = document.documentElement.style;
@@ -1623,8 +1634,7 @@ function applyAppearance() {
   r.setProperty('--bubble-opacity', a.opacity);
   r.setProperty('--msg-width', a.msgWidth + '%');
   r.setProperty('--msg-gap', a.msgGap + 'px');
-  if (a.userGradient) { r.setProperty('--user-bubble', 'var(--ins)'); }
-  else { r.setProperty('--user-bubble', a.userBubble); }
+  r.setProperty('--user-bubble', a.userGradient ? 'var(--ins)' : a.userBubble);
   r.setProperty('--user-text', a.userText);
   r.setProperty('--kp-bubble', a.kpBubble); r.setProperty('--kp-text', a.kpText);
   r.setProperty('--partner-bubble', a.partnerBubble); r.setProperty('--partner-text', a.partnerText);
@@ -1634,7 +1644,20 @@ function applyAppearance() {
   const m = document.querySelector('meta[name="theme-color"]');
   if (m) m.setAttribute('content', a.bg || '#ffffff');
 }
-function saveAppearanceStorage() { try { localStorage.setItem('cocAppearance', JSON.stringify(appearance)); } catch(e) {} }
+function saveAppearanceStorage() {
+  try { localStorage.setItem('cocAppearance', JSON.stringify(appearance)); }
+  catch(e) { alert('图片太大，浏览器存不下。请换一张小一点的图片。'); }
+}
+function updateAdjLabels() {
+  const t = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  t('fsVal', appearance.fontSize);
+  t('lhVal', Number(appearance.lineHeight).toFixed(2));
+  t('radVal', appearance.radius);
+  t('mwVal', appearance.msgWidth);
+  t('mgVal', appearance.msgGap);
+  t('opVal', Number(appearance.opacity).toFixed(2));
+  t('dimVal', appearance.bgDim);
+}
 function buildSkinCards() {
   const box = document.getElementById('skinCards'); if (!box) return;
   box.innerHTML = '';
@@ -1655,53 +1678,56 @@ function buildSkinCards() {
 function loadAppearancePanel() {
   buildSkinCards();
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
-  const txt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  set('fontSize', appearance.fontSize); txt('fsVal', appearance.fontSize);
   let fi = FONT_OPTIONS.findIndex(f => f[1] === appearance.fontFamily);
   set('fontFamily', fi < 0 ? 0 : fi);
-  set('lineHeight', appearance.lineHeight); txt('lhVal', appearance.lineHeight);
   set('typewriter', appearance.typewriter ? '1' : '0');
-  set('radius', appearance.radius); txt('radVal', appearance.radius);
-  set('msgWidth', appearance.msgWidth); txt('mwVal', appearance.msgWidth);
-  set('msgGap', appearance.msgGap); txt('mgVal', appearance.msgGap);
-  set('opacity', appearance.opacity); txt('opVal', appearance.opacity);
   document.getElementById('userGradient').checked = !!appearance.userGradient;
   set('cBg', appearance.bg); set('cPanel', appearance.panel); set('cText', appearance.text);
   set('cUserB', appearance.userBubble); set('cUserT', appearance.userText);
   set('cKpB', appearance.kpBubble); set('cKpT', appearance.kpText);
   set('cPtB', appearance.partnerBubble); set('cPtT', appearance.partnerText);
-  set('bgImage', appearance.bgImage); set('bgDim', appearance.bgDim); txt('dimVal', appearance.bgDim);
+  updateAdjLabels();
 }
 function bindAppearanceControls() {
   const F = document.getElementById('fontFamily');
   FONT_OPTIONS.forEach((f, i) => { const opt = document.createElement('option'); opt.value = i; opt.textContent = f[0]; F.appendChild(opt); });
   F.onchange = () => { appearance.fontFamily = FONT_OPTIONS[parseInt(F.value)] ? FONT_OPTIONS[parseInt(F.value)][1] : DEFAULT_APPEARANCE.fontFamily; applyAppearance(); saveAppearanceStorage(); };
-  const bindRange = (id, key, label, isFloat) => {
-    const el = document.getElementById(id);
-    el.oninput = () => {
-      const v = isFloat ? parseFloat(el.value) : parseInt(el.value);
-      appearance[key] = v;
-      const lb = document.getElementById(label); if (lb) lb.textContent = v;
-      applyAppearance(); saveAppearanceStorage();
+  document.querySelectorAll('[data-adj]').forEach(btn => {
+    btn.onclick = () => {
+      const k = btn.dataset.adj; const cfg = ADJ[k]; if (!cfg) return;
+      let v = (parseFloat(appearance[k]) || 0) + parseFloat(btn.dataset.step);
+      v = Math.max(cfg.min, Math.min(cfg.max, v));
+      v = cfg.dec ? Math.round(v * 100) / 100 : Math.round(v);
+      appearance[k] = v; applyAppearance(); saveAppearanceStorage(); updateAdjLabels();
     };
-  };
-  bindRange('fontSize', 'fontSize', 'fsVal', false);
-  bindRange('lineHeight', 'lineHeight', 'lhVal', true);
-  bindRange('radius', 'radius', 'radVal', false);
-  bindRange('msgWidth', 'msgWidth', 'mwVal', false);
-  bindRange('msgGap', 'msgGap', 'mgVal', false);
-  bindRange('opacity', 'opacity', 'opVal', true);
-  bindRange('bgDim', 'bgDim', 'dimVal', false);
+  });
   document.getElementById('typewriter').onchange = () => { appearance.typewriter = document.getElementById('typewriter').value === '1'; saveAppearanceStorage(); };
   document.getElementById('userGradient').onchange = () => { appearance.userGradient = document.getElementById('userGradient').checked; applyAppearance(); saveAppearanceStorage(); };
-  const bindColor = (id, key) => {
-    document.getElementById(id).oninput = () => { appearance[key] = document.getElementById(id).value; applyAppearance(); saveAppearanceStorage(); };
-  };
+  const bindColor = (id, key) => { document.getElementById(id).oninput = () => { appearance[key] = document.getElementById(id).value; applyAppearance(); saveAppearanceStorage(); }; };
   bindColor('cBg', 'bg'); bindColor('cPanel', 'panel'); bindColor('cText', 'text');
   bindColor('cUserB', 'userBubble'); bindColor('cUserT', 'userText');
   bindColor('cKpB', 'kpBubble'); bindColor('cKpT', 'kpText');
   bindColor('cPtB', 'partnerBubble'); bindColor('cPtT', 'partnerText');
-  document.getElementById('bgImage').oninput = () => { appearance.bgImage = document.getElementById('bgImage').value.trim(); applyAppearance(); saveAppearanceStorage(); };
+  document.getElementById('btnPickBg').onclick = () => document.getElementById('bgFile').click();
+  document.getElementById('bgFile').onchange = (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 1600; let w = img.width, h = img.height;
+        if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        appearance.bgImage = cv.toDataURL('image/jpeg', 0.82);
+        applyAppearance(); saveAppearanceStorage();
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+  document.getElementById('btnClearBg').onclick = () => { appearance.bgImage = ''; applyAppearance(); saveAppearanceStorage(); };
   document.getElementById('btnResetAppearance').onclick = () => { appearance = Object.assign({}, DEFAULT_APPEARANCE); applyAppearance(); saveAppearanceStorage(); loadAppearancePanel(); };
 }
 
@@ -1802,11 +1828,6 @@ document.getElementById('drawerMask').onclick = closeDrawer;
 function showPage(name) {
   ['Chat','Char','Board','Memory','Module','KpPersona','Partner','Save','Appearance'].forEach(t => { const view = document.getElementById(t.toLowerCase()+'View'); if (view) view.style.display = (t === name) ? (t === 'Chat' ? 'flex' : 'block') : 'none'; });
   document.querySelectorAll('.side-nav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
-  const inBottom = ['Chat','Char','Board','Memory'];
-  document.querySelectorAll('#bottomNav [data-nav]').forEach(b => {
-    const n = b.dataset.nav;
-    b.classList.toggle('active', n === name || (n === 'More' && inBottom.indexOf(name) < 0));
-  });
   document.querySelectorAll('#drawer [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
   closeDrawer();
 }
@@ -1822,8 +1843,11 @@ function goPage(nav) {
   if (nav === 'Appearance') loadAppearancePanel();
 }
 document.querySelectorAll('.side-nav [data-nav]').forEach(b => { b.onclick = () => goPage(b.dataset.nav); });
-document.querySelectorAll('#bottomNav [data-nav]').forEach(b => { b.onclick = () => { if (b.dataset.nav === 'More') { openDrawer(); return; } goPage(b.dataset.nav); }; });
 document.querySelectorAll('#drawer [data-nav]').forEach(b => { b.onclick = () => goPage(b.dataset.nav); });
+document.getElementById('btnMobileMenu').onclick = openDrawer;
+document.getElementById('btnPlus').onclick = openDrawer;
+document.getElementById('drawerPartner').onclick = async () => { closeDrawer(); showPage('Chat'); await partnerAct(); };
+document.getElementById('drawerStatus').onclick = () => { closeDrawer(); showPage('Chat'); openStatus(); };
 async function resetTeam() { if (!confirm('确定清空【当前团】的对话与记忆？（其他团不受影响）')) return; await fetch('/api/reset', {method:'POST'}); chatEl.innerHTML = ''; lastKpIdx = -1; addMsg('sys', '已清空当前团的对话。'); closeDrawer(); }
 document.getElementById('btnResetSide').onclick = resetTeam;
 document.getElementById('btnResetDrawer').onclick = resetTeam;
@@ -1834,18 +1858,24 @@ async function loadMeta() { const r = await fetch('/api/meta'); const m = await 
 async function loadKpPersona() { const r = await fetch('/api/kp_persona'); const d = await r.json(); document.getElementById('kpPersonaText').value = d.persona || ''; }
 document.getElementById('btnSaveKpPersona').onclick = async () => { await fetch('/api/kp_persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({persona: document.getElementById('kpPersonaText').value})}); alert('KP 人设已保存，会应用到所有团的 KP'); };
 
-async function loadMemory() { const r = await fetch('/api/memory'); const d = await r.json(); document.getElementById('memKp').value = d.kp || ''; document.getElementById('memPl').value = d.pl || ''; }
+function switchMemTab(which) {
+  document.querySelectorAll('#memoryView .tab').forEach(x => x.classList.toggle('active', x.dataset.tab === which));
+  document.getElementById('memPlBox').style.display = (which === 'pl') ? 'block' : 'none';
+  document.getElementById('memKpBox').style.display = (which === 'kp') ? 'block' : 'none';
+}
 document.querySelectorAll('#memoryView .tab').forEach(t => {
   t.onclick = () => {
-    document.querySelectorAll('#memoryView .tab').forEach(x => x.classList.remove('active'));
-    t.classList.add('active');
-    const isKp = t.dataset.tab === 'kp';
-    document.getElementById('memKpBox').style.display = isKp ? 'block' : 'none';
-    document.getElementById('memPlBox').style.display = isKp ? 'none' : 'block';
+    const which = t.dataset.tab;
+    if (which === 'kp') {
+      const ok = confirm('⚠️ 剧透警告\n\n「KP 秘密记忆」里会包含模组真相、幕后秘密和玩家不该知道的内容。\n提前看到会严重影响你的游戏体验。\n\n确定要打开吗？');
+      if (!ok) return;
+    }
+    switchMemTab(which);
   };
 });
-document.getElementById('btnSaveMemKp').onclick = async () => { await fetch('/api/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kp: document.getElementById('memKp').value})}); alert('KP 记忆已保存'); };
-document.getElementById('btnSaveMemPl').onclick = async () => { await fetch('/api/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({pl: document.getElementById('memPl').value})}); alert('玩家记忆已保存'); };
+async function loadMemory() { const r = await fetch('/api/memory'); const d = await r.json(); document.getElementById('memKp').value = d.kp || ''; document.getElementById('memPl').value = d.pl || ''; switchMemTab('pl'); }
+document.getElementById('btnSaveMemKp').onclick = async () => { await fetch('/api/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kp: document.getElementById('memKp').value})}); alert('KP 秘密记忆已保存'); };
+document.getElementById('btnSaveMemPl').onclick = async () => { await fetch('/api/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({pl: document.getElementById('memPl').value})}); alert('玩家已知情报已保存'); };
 
 async function loadBoard() { const r = await fetch('/api/board'); board = await r.json(); renderBoard(); }
 function renderBoard() { ['clues','npcs','goals','places'].forEach(type => { const box = document.querySelector('.board-list[data-type="'+type+'"]'); if (!box) return; box.innerHTML = ''; (board[type]||[]).forEach((item, idx) => { const div = document.createElement('div'); div.className = 'board-item'; const sp = document.createElement('span'); sp.textContent = item; const edit = document.createElement('button'); edit.textContent = '改'; edit.onclick = () => { const nv = prompt('编辑', item); if (nv !== null) { board[type][idx] = nv.trim(); saveBoard(); renderBoard(); } }; const del = document.createElement('button'); del.className = 'del'; del.textContent = '×'; del.onclick = () => { board[type].splice(idx,1); saveBoard(); renderBoard(); }; div.appendChild(sp); div.appendChild(edit); div.appendChild(del); box.appendChild(div); }); }); }
@@ -2187,7 +2217,7 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第二十七版 v27）")
+    print("  CoC AI 跑团助手 已启动（第二十八版 v28）")
     print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
