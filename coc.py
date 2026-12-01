@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第三十版(v30)：KP自动更新进度 / 暗骰仅对玩家隐藏 / 消息渲染修正
+# CoC AI 跑团助手 第三十一版(v31)：服务商选择 / 拉取模型列表 / 连接测试
 # 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
 import random
 import re
 import socket
+import time
 import uuid
 import datetime
 import threading
@@ -330,7 +331,6 @@ def set_progress(text):
     return {"ok": True}
 
 def update_progress_auto(cfg):
-    """让 KP 自己根据带团手册和最近对话更新当前进度（后台线程调用）。"""
     try:
         notes = load_module()["notes"].strip()
         if not notes:
@@ -376,15 +376,82 @@ def update_progress_auto(cfg):
         pass
 
 def refresh_progress_now(cfg):
-    problems = []
     try:
         update_progress_auto(cfg)
-    except Exception as e:
-        problems.append(str(e))
+    except Exception:
+        pass
     text = get_progress().get("text", "")
     if not text:
         return {"ok": False, "text": "", "error": "还没法生成进度：请先粘贴模组并生成带团手册，或者在跑团里先聊几句。"}
     return {"ok": True, "text": text}
+
+def _http_json(req, timeout):
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+def list_models(base_url, api_key):
+    base = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+    if not base:
+        return {"ok": False, "error": "请先填接口地址"}
+    if not key:
+        return {"ok": False, "error": "请先填密钥"}
+    req = urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        data = _http_json(req, 20)
+        arr = data.get("data") if isinstance(data, dict) else data
+        ids = []
+        for it in (arr or []):
+            if isinstance(it, str):
+                ids.append(it)
+            elif isinstance(it, dict):
+                mid = it.get("id") or it.get("name")
+                if mid:
+                    ids.append(mid)
+        ids = sorted(set(ids))
+        if not ids:
+            return {"ok": False, "error": "接口没有返回模型列表，请手动输入模型名"}
+        return {"ok": True, "models": ids}
+    except urllib.error.HTTPError as e:
+        try:
+            txt = e.read().decode("utf-8", "ignore")[:300]
+        except Exception:
+            txt = ""
+        return {"ok": False, "error": "HTTP %s：%s" % (e.code, txt)}
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": "网络错误：%s" % (e.reason,)}
+    except Exception as e:
+        return {"ok": False, "error": "拉取失败：%s" % (e,)}
+
+def test_connection(base_url, api_key, model):
+    base = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+    m = (model or "").strip()
+    if not base or not key or not m:
+        return {"ok": False, "error": "地址 / 密钥 / 模型名 三项都要填"}
+    payload = {"model": m, "messages": [{"role": "user", "content": "只回复两个字：你好"}], "max_tokens": 16, "temperature": 0}
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(base + "/chat/completions", data=data, headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    t0 = time.time()
+    try:
+        result = _http_json(req, 30)
+        latency = int((time.time() - t0) * 1000)
+        sample = ""
+        try:
+            sample = (result["choices"][0]["message"]["content"] or "").strip()[:60]
+        except Exception:
+            pass
+        return {"ok": True, "latency": latency, "sample": sample, "model": m}
+    except urllib.error.HTTPError as e:
+        try:
+            txt = e.read().decode("utf-8", "ignore")[:300]
+        except Exception:
+            txt = ""
+        return {"ok": False, "error": "HTTP %s：%s" % (e.code, txt)}
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": "网络错误：%s" % (e.reason,)}
+    except Exception as e:
+        return {"ok": False, "error": "连接失败：%s" % (e,)}
 
 def api_saves_list():
     d = load_saves()
@@ -1195,7 +1262,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v30</title>
+<title>CoC AI 跑团助手 v31</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#ffffff; --soft:#f6f6f6; --line:#ececec; --text:#111111; --dim:#8e8e8e;
@@ -1234,10 +1301,18 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .hdbtns button{width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:#555;display:flex;align-items:center;justify-content:center;cursor:pointer}
   .hdbtns button:hover{background:var(--soft)}
   .hdbtns svg{width:17px;height:17px}
-  #setup{display:none;padding:16px 18px;border-bottom:1px solid var(--line);background:var(--soft);max-height:60vh;overflow-y:auto}
+  #setup{display:none;padding:16px 18px;border-bottom:1px solid var(--line);background:var(--soft);max-height:66vh;overflow-y:auto}
   #setup label{display:block;font-size:11px;color:var(--dim);margin:10px 0 5px;letter-spacing:.3px}
-  #setup input{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;font-family:inherit;outline:none}
-  #setup button.save{margin-top:14px;background:var(--accent);color:#fff;border:none;padding:9px 20px;border-radius:20px;font-size:13px;cursor:pointer}
+  #setup input,#setup select{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;font-family:inherit;outline:none}
+  #setup .rowbtn{display:flex;gap:8px;max-width:520px}
+  #setup .rowbtn input{flex:1}
+  #setup button.save{background:var(--accent);color:#fff;border:none;padding:9px 20px;border-radius:20px;font-size:13px;cursor:pointer}
+  #setup .mini{background:var(--panel);color:#555;border:1px solid var(--line);padding:9px 14px;border-radius:20px;font-size:13px;cursor:pointer;font-family:inherit;white-space:nowrap}
+  #setup .mini:hover{background:var(--soft)}
+  #setup .btnrow{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}
+  .connstatus{font-size:12px;line-height:1.6}
+  .connstatus.ok{color:#1e8e3e}
+  .connstatus.err{color:#c0392b}
   #setup .tip{margin-top:12px;font-size:11px;color:var(--dim);line-height:1.8}
   #chatView{flex:1;display:flex;flex-direction:column;min-height:0}
   #chat{flex:1;overflow-y:auto;padding:20px 18px 10px;display:flex;flex-direction:column;gap:var(--msg-gap)}
@@ -1472,14 +1547,32 @@ HTML_PAGE = r'''<!DOCTYPE html>
     </header>
 
     <div id="setup">
+      <label>服务商（选一个会自动填地址）</label>
+      <select id="cfgProvider">
+        <option value="">— 自定义 / 手动填写 —</option>
+        <option value="https://api.deepseek.com">DeepSeek</option>
+        <option value="https://api.openai.com/v1">OpenAI</option>
+        <option value="https://api.moonshot.cn/v1">Moonshot 月之暗面</option>
+        <option value="https://open.bigmodel.cn/api/paas/v4">智谱 GLM</option>
+        <option value="https://dashscope.aliyuncs.com/compatible-mode/v1">阿里通义千问</option>
+        <option value="https://api.siliconflow.cn/v1">硅基流动</option>
+      </select>
       <label>接口地址 base_url</label>
-      <input id="cfgUrl" placeholder="例如 https://api.deepseek.com 或渠道给的地址">
+      <input id="cfgUrl" placeholder="例如 https://api.deepseek.com">
       <label>密钥 API key</label>
       <input id="cfgKey" type="password" placeholder="粘贴你的 key">
       <label>模型名 model</label>
-      <input id="cfgModel" placeholder="例如 deepseek-chat 或 gemini-2.5-pro">
-      <button class="save" id="btnSaveCfg">保存</button>
-      <div class="tip">接口地址填渠道后台给你的地址，结尾有没有 /v1 都行。<br>DeepSeek 官方：地址 https://api.deepseek.com ，模型名 deepseek-chat<br>KP人设请到左侧菜单「KP人设」设置。</div>
+      <div class="rowbtn">
+        <input id="cfgModel" list="modelList" placeholder="点右侧「拉取模型」后可以选，也可以手动输入">
+        <button type="button" class="mini" id="btnFetchModels">拉取模型</button>
+      </div>
+      <datalist id="modelList"></datalist>
+      <div class="btnrow">
+        <button class="save" id="btnSaveCfg">保存</button>
+        <button type="button" class="mini" id="btnTestConn">测试连接</button>
+        <span id="connStatus" class="connstatus"></span>
+      </div>
+      <div class="tip">接口地址结尾有没有 /v1 都行，代码会自己拼。<br>DeepSeek：地址 https://api.deepseek.com，模型 deepseek-chat<br>OpenAI：地址 https://api.openai.com/v1，模型 gpt-4o-mini 等<br>从「拉取模型」拿不到列表时，直接手打模型名，再用「测试连接」验证。</div>
     </div>
 
     <div id="chatView">
@@ -1636,9 +1729,9 @@ HTML_PAGE = r'''<!DOCTYPE html>
         <h2>新手教程</h2>
         <div class="module-step">
           <h3>一、第一次使用，按这个顺序来</h3>
-          <p>1. 点右上角齿轮，填「接口地址 / 密钥 / 模型名」，保存。DeepSeek 填 https://api.deepseek.com + deepseek-chat。</p>
+          <p>1. 点右上角齿轮。先在上面的「服务商」里选 DeepSeek 或 OpenAI，地址会自动填好；填密钥，点「拉取模型」选一个模型，再点「测试连接」确认通了，保存。</p>
           <p>2. 去「角色卡」新建一张调查员卡。填完属性后选职业，点「填入技能基础值」，再分配技能点。</p>
-          <p>3. 去「模组」粘贴整篇模组，保存，再点「生成带团手册」，等 AI 读完。这一步能让 KP 有模组可依。</p>
+          <p>3. 去「模组」粘贴整篇模组，保存，再点「生成带团手册」，等 AI 读完。</p>
           <p>4. 回到「跑团」，描述你的行动，按 Enter 发送，点右下角 ▶ 让 KP 回复。</p>
         </div>
         <div class="module-step">
@@ -1966,7 +2059,17 @@ async function refreshChat() {
   chatEl.scrollTop = chatEl.scrollHeight;
 }
 
-async function loadConfig() { const r = await fetch('/api/config'); const cfg = await r.json(); document.getElementById('cfgUrl').value = cfg.base_url || ''; document.getElementById('cfgKey').value = cfg.api_key || ''; document.getElementById('cfgModel').value = cfg.model || ''; document.getElementById('setup').style.display = (cfg.base_url && cfg.api_key && cfg.model) ? 'none' : 'block'; }
+async function loadConfig() {
+  const r = await fetch('/api/config'); const cfg = await r.json();
+  document.getElementById('cfgUrl').value = cfg.base_url || '';
+  document.getElementById('cfgKey').value = cfg.api_key || '';
+  document.getElementById('cfgModel').value = cfg.model || '';
+  const pv = document.getElementById('cfgProvider');
+  let matched = '';
+  for (const o of pv.options) { if (o.value && o.value === (cfg.base_url || '')) { matched = o.value; break; } }
+  pv.value = matched;
+  document.getElementById('setup').style.display = (cfg.base_url && cfg.api_key && cfg.model) ? 'none' : 'block';
+}
 async function loadSession() {
   const r = await fetch('/api/session'); const s = await r.json();
   if (s.summary) addMsg('sys', '剧情摘要：\n' + s.summary);
@@ -2033,7 +2136,66 @@ async function resetTeam() { if (!confirm('确定清空【当前团】的对话�
 document.getElementById('btnResetSide').onclick = resetTeam;
 document.getElementById('btnResetDrawer').onclick = resetTeam;
 document.getElementById('btnSetup').onclick = () => { const s = document.getElementById('setup'); s.style.display = s.style.display==='none' ? 'block' : 'none'; };
-document.getElementById('btnSaveCfg').onclick = async () => { await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ base_url: document.getElementById('cfgUrl').value.trim(), api_key: document.getElementById('cfgKey').value.trim(), model: document.getElementById('cfgModel').value.trim() })}); document.getElementById('setup').style.display = 'none'; addMsg('sys', '配置已保存。'); };
+
+/* ===== 设置：服务商 / 拉模型 / 测连接 ===== */
+function gotoSaveCfg() {
+  return fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+    base_url: document.getElementById('cfgUrl').value.trim(),
+    api_key: document.getElementById('cfgKey').value.trim(),
+    model: document.getElementById('cfgModel').value.trim()
+  })});
+}
+document.getElementById('cfgProvider').onchange = () => {
+  const v = document.getElementById('cfgProvider').value;
+  if (v) document.getElementById('cfgUrl').value = v;
+};
+document.getElementById('btnSaveCfg').onclick = async () => {
+  await gotoSaveCfg();
+  document.getElementById('setup').style.display = 'none';
+  addMsg('sys', '配置已保存。');
+};
+document.getElementById('btnFetchModels').onclick = async () => {
+  const st = document.getElementById('connStatus');
+  const base_url = document.getElementById('cfgUrl').value.trim();
+  const api_key = document.getElementById('cfgKey').value.trim();
+  st.className = 'connstatus'; st.textContent = '正在拉取模型列表…';
+  try {
+    const r = await fetch('/api/models', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({base_url: base_url, api_key: api_key})});
+    const d = await r.json();
+    if (!d.ok) { st.className = 'connstatus err'; st.textContent = d.error || '拉取失败'; return; }
+    const list = d.models || [];
+    const dl = document.getElementById('modelList'); dl.innerHTML = '';
+    list.forEach(m => { const o = document.createElement('option'); o.value = m; dl.appendChild(o); });
+    const cur = document.getElementById('cfgModel');
+    if (!cur.value) {
+      const prefer = list.find(m => /deepseek-chat|gpt-4o|gpt-4\.1|gpt-3\.5|chat/i.test(m) && !/embed|tts|whisper|audio|image|dall/i.test(m));
+      if (prefer) cur.value = prefer;
+    }
+    st.className = 'connstatus ok'; st.textContent = '拉取到 ' + list.length + ' 个模型。点模型名输入框可以下拉选。';
+  } catch (e) {
+    st.className = 'connstatus err'; st.textContent = '拉取失败：' + e;
+  }
+};
+document.getElementById('btnTestConn').onclick = async () => {
+  const st = document.getElementById('connStatus');
+  const base_url = document.getElementById('cfgUrl').value.trim();
+  const api_key = document.getElementById('cfgKey').value.trim();
+  const model = document.getElementById('cfgModel').value.trim();
+  st.className = 'connstatus'; st.textContent = '正在测试连接…（最多 30 秒）';
+  try {
+    const r = await fetch('/api/test_conn', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({base_url: base_url, api_key: api_key, model: model})});
+    const d = await r.json();
+    if (d.ok) {
+      st.className = 'connstatus ok';
+      st.textContent = '连接成功 · ' + (d.latency || 0) + 'ms · ' + d.model + (d.sample ? ' · 回复：' + d.sample : '');
+    } else {
+      st.className = 'connstatus err';
+      st.textContent = '连接失败：' + (d.error || '未知错误');
+    }
+  } catch (e) {
+    st.className = 'connstatus err'; st.textContent = '连接失败：' + e;
+  }
+};
 
 async function loadMeta() { const r = await fetch('/api/meta'); const m = await r.json(); SKILLS = m.skills || []; OCCUPATIONS = m.occupations || {}; }
 async function loadKpPersona() { const r = await fetch('/api/kp_persona'); const d = await r.json(); document.getElementById('kpPersonaText').value = d.persona || ''; }
@@ -2458,12 +2620,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/board": save_board(data); self._json({"ok": True})
         elif self.path == "/api/kp_persona": self._json(set_kp_persona(data.get("persona", "")))
         elif self.path == "/api/restore": self._json(restore_backup(data))
-        elif self.path == "/api/message/edit":
-            r = edit_message(data.get("index"), data.get("text"))
-            self._json(r)
-        elif self.path == "/api/message/delete":
-            r = delete_message(data.get("index"))
-            self._json(r)
+        elif self.path == "/api/models": self._json(list_models(data.get("base_url", ""), data.get("api_key", "")))
+        elif self.path == "/api/test_conn": self._json(test_connection(data.get("base_url", ""), data.get("api_key", ""), data.get("model", "")))
+        elif self.path == "/api/message/edit": self._json(edit_message(data.get("index"), data.get("text")))
+        elif self.path == "/api/message/delete": self._json(delete_message(data.get("index")))
         else: self._json({"error": "not found"}, 404)
 
     def log_message(self, *args): pass
@@ -2477,7 +2637,7 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第三十版 v30）")
+    print("  CoC AI 跑团助手 已启动（第三十一版 v31）")
     print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
