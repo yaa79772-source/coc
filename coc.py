@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# CoC AI 跑团助手 第二十九版(v29)：技能点自动计算 / 新手教程 / 状态行重排
+# CoC AI 跑团助手 第三十版(v30)：KP自动更新进度 / 暗骰仅对玩家隐藏 / 消息渲染修正
 # 零依赖，只用 Python 标准库。本地双击 启动.bat 运行；云上 Start Command 用 python coc.py。
 import json
 import os
@@ -8,6 +8,7 @@ import re
 import socket
 import uuid
 import datetime
+import threading
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -328,6 +329,63 @@ def set_progress(text):
     _write_text(progress_path(sid), text)
     return {"ok": True}
 
+def update_progress_auto(cfg):
+    """让 KP 自己根据带团手册和最近对话更新当前进度（后台线程调用）。"""
+    try:
+        notes = load_module()["notes"].strip()
+        if not notes:
+            return
+        cur = get_progress().get("text", "").strip()
+        snap = [m for m in session.get("recent", []) if m.get("role") in ("user", "assistant", "partner")][-10:]
+        if not snap:
+            return
+        lines = []
+        for m in snap:
+            r = m.get("role")
+            c = (m.get("content") or "").strip()
+            if not c:
+                continue
+            if m.get("hidden"):
+                line = "KP（暗骰）：" + c
+            elif r == "assistant":
+                line = "KP：" + c
+            elif r == "partner":
+                line = (m.get("name") or "伙伴") + "：" + c
+            else:
+                line = "玩家：" + c
+            lines.append(line)
+        prompt = (
+            "你是跑团记录助手，正在帮 KP 记账。\n"
+            "下面有【带团手册】【旧的当前进度】【最近的对话】。\n"
+            "请判断玩家现在进行到了带团手册流程节点表里的哪一步，然后输出一条新的「当前进度」。\n"
+            "格式要求：先写节点位置（如：第2节点「旧宅」），再用一句话写玩家已经做了什么、现在在哪、还有什么没发生。\n"
+            "总长不超过 90 字，单段文字，不要 Markdown，不要表格，不要列点，不要向玩家说话。\n"
+            "这条进度只给 KP 自己看，可以写模组细节和玩家还没发现的东西。"
+        )
+        content = (
+            "【带团手册】\n" + notes[:6000] +
+            "\n\n【旧的当前进度】\n" + (cur or "（暂无）") +
+            "\n\n【最近的对话】\n" + "\n".join(lines)[-4000:]
+        )
+        msgs = [{"role": "system", "content": prompt}, {"role": "user", "content": content}]
+        reply = call_llm(cfg, msgs)
+        reply = clean_reply(reply).strip()
+        if reply and not reply.startswith("⚠️"):
+            set_progress(reply[:400])
+    except Exception:
+        pass
+
+def refresh_progress_now(cfg):
+    problems = []
+    try:
+        update_progress_auto(cfg)
+    except Exception as e:
+        problems.append(str(e))
+    text = get_progress().get("text", "")
+    if not text:
+        return {"ok": False, "text": "", "error": "还没法生成进度：请先粘贴模组并生成带团手册，或者在跑团里先聊几句。"}
+    return {"ok": True, "text": text}
+
 def api_saves_list():
     d = load_saves()
     result = []
@@ -419,7 +477,9 @@ def api_export():
     for m in s.get("recent", []):
         content = m.get("content", "")
         role = m.get("role", "")
-        if role == "user":
+        if m.get("hidden"):
+            lines.append("【暗骰】（仅KP可见，已从记录中隐去）")
+        elif role in ("user", "partner"):
             lines.append(content if content.startswith("【") else "【玩家】" + content)
         else:
             lines.append("【KP】" + content)
@@ -532,6 +592,19 @@ def build_board_text():
         lines.append("已知地点：" + "；".join(b["places"]))
     return "\n".join(lines)
 
+def session_to_messages(recent):
+    out = []
+    for m in recent:
+        r = m.get("role")
+        c = m.get("content", "")
+        if r == "partner":
+            out.append({"role": "user", "content": "【" + (m.get("name") or "伙伴") + "】" + c})
+        elif r == "assistant":
+            out.append({"role": "assistant", "content": c})
+        else:
+            out.append({"role": "user", "content": c})
+    return out
+
 def get_messages():
     msgs = [{"role": "system", "content": build_system_prompt()}]
     mem = get_memory()
@@ -544,11 +617,11 @@ def get_messages():
         msgs.append({"role": "system", "content": "【本次模组的KP带团手册】\n" + module_notes + "\n\n请严格按照本手册带团：CG部分原样念给玩家、执行所有强制检定、线索等玩家调查后再揭示、不要偏离模组剧情。"})
     prog = get_progress().get("text", "").strip()
     if prog:
-        msgs.append({"role": "system", "content": "【当前模组进度 —— 这是本团已经进行到的位置。请据此判断下一步该推进到哪个节点，不要跳步、不要倒退、也不要重复已经发生过的剧情】\n" + prog})
+        msgs.append({"role": "system", "content": "【当前模组进度 —— 这是本团已经进行到的位置，由你自己维护。请据此判断下一步该推进到哪个节点，不要跳步、不要倒退、也不要重复已经发生过的剧情】\n" + prog})
     if session.get("summary"):
         msgs.append({"role": "user", "content": "【之前剧情的摘要】\n" + session["summary"] + "\n\n请基于以上摘要继续主持。"})
         msgs.append({"role": "assistant", "content": "（了解了之前的剧情，继续主持。）"})
-    msgs.extend(session.get("recent", []))
+    msgs.extend(session_to_messages(session.get("recent", [])))
     return msgs
 
 def summarize(cfg):
@@ -557,7 +630,7 @@ def summarize(cfg):
     msgs = [{"role": "system", "content": "你是跑团记录整理助手。把以下跑团对话整理成简洁的剧情摘要，保留：当前场景、在场NPC及状态、玩家已获得的关键线索、已发生的重要事件、玩家当前目标。用中文，控制在250字以内，不要用Markdown格式。"}]
     if session.get("summary"):
         msgs.append({"role": "user", "content": "之前的摘要：" + session["summary"]})
-    msgs.extend(session["recent"][:-KEEP_RECENT])
+    msgs.extend(session_to_messages(session["recent"][:-KEEP_RECENT]))
     new_summary = call_llm(cfg, msgs)
     if new_summary and not new_summary.startswith("⚠️"):
         session["summary"] = new_summary
@@ -637,7 +710,7 @@ def get_partner_messages():
     if session.get("summary"):
         msgs.append({"role": "user", "content": "【之前剧情的摘要】\n" + session["summary"]})
         msgs.append({"role": "assistant", "content": "（了解。）"})
-    msgs.extend(session.get("recent", []))
+    msgs.extend(session_to_messages(session.get("recent", [])))
     return msgs
 
 def partner_act(cfg):
@@ -653,7 +726,7 @@ def partner_act(cfg):
         if c.get("id") == p.get("char_id"):
             name = (c.get("info", {}).get("name") or "").strip() or "伙伴"
             break
-    session["recent"].append({"role": "user", "content": f"【{name}】{reply}"})
+    session["recent"].append({"role": "partner", "name": name, "content": reply})
     save_session()
     return f"{name}：{reply}"
 
@@ -938,7 +1011,7 @@ def cmd_rh(arg):
     total, detail = roll_complex(arg)
     if total is None:
         return detail
-    return "🔒 暗骰完成（结果仅KP可见）"
+    return f"🔒 暗骰（仅KP可见）：{arg} = {detail} = {total}"
 
 def dispatch_command(cmd, arg):
     if cmd == "ra": return cmd_ra(arg, None)
@@ -1023,9 +1096,17 @@ def handle_chat(text, cfg):
     if text and text[0] in ".。" and len(text) > 1:
         r = handle_command(text)
         if r is not None:
-            session["recent"].append({"role": "user", "content": f"【玩家操作】{text} → {r}"})
+            body = text[1:].strip().lower()
+            hidden = body.startswith("rh")
+            session["recent"].append({
+                "role": "user",
+                "kind": "dice",
+                "hidden": hidden,
+                "content": f"【玩家操作】{text} → {r}",
+            })
             save_session()
-            return {"dice": r, "idx": len(session["recent"]) - 1}
+            display = "🔒 暗骰完成，结果只交给 KP（你看不到）" if hidden else r
+            return {"dice": display, "idx": len(session["recent"]) - 1, "hidden": hidden}
     session["recent"].append({"role": "user", "content": text})
     save_session()
     return {"ok": True, "idx": len(session["recent"]) - 1}
@@ -1040,7 +1121,12 @@ def kp_reply(cfg):
     reply = clean_reply(reply)
     session["recent"].append({"role": "assistant", "content": reply})
     save_session()
-    return {"reply": reply, "idx": len(session["recent"]) - 1}
+    idx = len(session["recent"]) - 1
+    try:
+        threading.Thread(target=update_progress_auto, args=(dict(cfg),), daemon=True).start()
+    except Exception:
+        pass
+    return {"reply": reply, "idx": idx}
 
 def kp_reroll(cfg):
     recent = session.get("recent", [])
@@ -1109,7 +1195,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CoC跑团">
-<title>CoC AI 跑团助手 v29</title>
+<title>CoC AI 跑团助手 v30</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#ffffff; --soft:#f6f6f6; --line:#ececec; --text:#111111; --dim:#8e8e8e;
@@ -1126,7 +1212,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
   body{background:var(--bg);color:var(--text);font-family:var(--font-family);height:100vh;height:100dvh;overflow:hidden;font-size:var(--font-size);-webkit-font-smoothing:antialiased;background-size:cover;background-position:center;background-attachment:fixed}
   #bgDim{position:fixed;inset:0;pointer-events:none;z-index:0}
   #app{display:flex;height:100vh;height:100dvh;position:relative;z-index:1;overflow:hidden}
-  /* 桌面侧栏 */
   #sidebar{width:212px;flex-shrink:0;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 12px 14px}
   .side-logo{display:flex;align-items:center;gap:9px;padding:0 10px 22px;font-size:16px;font-weight:700;letter-spacing:.4px}
   .side-logo .dot{width:20px;height:20px;border-radius:7px;background:var(--accent);color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0}
@@ -1149,13 +1234,11 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .hdbtns button{width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:#555;display:flex;align-items:center;justify-content:center;cursor:pointer}
   .hdbtns button:hover{background:var(--soft)}
   .hdbtns svg{width:17px;height:17px}
-  /* 设置区 */
   #setup{display:none;padding:16px 18px;border-bottom:1px solid var(--line);background:var(--soft);max-height:60vh;overflow-y:auto}
   #setup label{display:block;font-size:11px;color:var(--dim);margin:10px 0 5px;letter-spacing:.3px}
   #setup input{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;font-family:inherit;outline:none}
   #setup button.save{margin-top:14px;background:var(--accent);color:#fff;border:none;padding:9px 20px;border-radius:20px;font-size:13px;cursor:pointer}
   #setup .tip{margin-top:12px;font-size:11px;color:var(--dim);line-height:1.8}
-  /* 对话 */
   #chatView{flex:1;display:flex;flex-direction:column;min-height:0}
   #chat{flex:1;overflow-y:auto;padding:20px 18px 10px;display:flex;flex-direction:column;gap:var(--msg-gap)}
   #chat::-webkit-scrollbar{width:5px}
@@ -1169,7 +1252,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .msg.partner{background:var(--partner-bubble);color:var(--partner-text);border:1px solid var(--line);border-bottom-left-radius:4px}
   .msg.sys{align-self:center;color:var(--dim);font-size:11px;background:none;padding:2px 0;text-align:center;opacity:1}
   .msg.typing{align-self:flex-start;color:var(--dim);font-size:12px;background:none;padding:2px;opacity:1}
-  /* 输入区 */
   footer{flex-shrink:0;padding:10px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--panel)}
   #inputRow{display:flex;gap:8px;align-items:center}
   #input{flex:1;min-width:0;background:var(--soft);border:1px solid transparent;color:var(--text);padding:11px 16px;border-radius:22px;font-size:15px;resize:none;height:44px;max-height:120px;line-height:1.5;font-family:inherit;outline:none;transition:background .15s,border-color .15s}
@@ -1182,7 +1264,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
   #btnKpReply svg{width:16px;height:16px;margin-left:2px}
   body.skin-ins #btnKpReply{background-image:var(--ins)}
   #help{font-size:10px;color:#b5b5b5;margin-top:8px;text-align:center;letter-spacing:.2px}
-  /* 通用页面 */
   #charView,#partnerView,#moduleView,#saveView,#appearanceView,#boardView,#kppersonaView,#memoryView,#tutorialView{flex:1;display:none;overflow-y:auto;overflow-x:hidden;padding:20px;min-width:0}
   #charView{padding:0}
   .char-wrap{display:flex;height:100%;min-width:0}
@@ -1226,11 +1307,9 @@ HTML_PAGE = r'''<!DOCTYPE html>
   body.skin-ins .btnSaveChar{background-image:var(--ins);border:none}
   .btnDelChar{background:none;color:#c0392b;border:1px solid #f0d8d8}
   .btnSetCur{background:none;color:#444;border:1px solid var(--line)}
-  /* 技能点统计 */
   .pointbar{background:var(--soft);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:2;color:#666}
   .pointbar b{color:var(--text)}
   .pointbar .lbl{color:var(--dim)}
-  /* 存档 / 模组 / 面板 */
   .save-panel,.module-panel{max-width:720px;margin:0 auto;width:100%;min-width:0}
   .save-panel h2,.module-panel h2{font-size:14px;font-weight:700;letter-spacing:.5px;margin-bottom:14px}
   .save-actions{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;align-items:center}
@@ -1254,18 +1333,16 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .module-step select{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 12px;border-radius:10px;font-size:13px;outline:none;font-family:inherit}
   .module-step button{background:var(--accent);color:#fff;border:none;padding:9px 18px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit;margin-top:12px}
   body.skin-ins .module-step>button{background-image:var(--ins)}
-  #moduleNotes{margin-top:10px;white-space:pre-wrap;font-size:13px;line-height:1.8;background:var(--soft);border-radius:12px;padding:12px 14px;min-height:60px;max-height:420px;overflow-y:auto;word-break:break-word}
+  #moduleNotes,#moduleProgress{margin-top:10px;white-space:pre-wrap;font-size:13px;line-height:1.8;background:var(--soft);border-radius:12px;padding:12px 14px;min-height:60px;max-height:420px;overflow-y:auto;word-break:break-word}
   #partnerSaveBtn,#btnSaveKpPersona{background:var(--accent);color:#fff;border:none;padding:10px 20px;border-radius:20px;cursor:pointer;font-size:13px;font-family:inherit}
   body.skin-ins #partnerSaveBtn,body.skin-ins #btnSaveKpPersona{background-image:var(--ins)}
   .btn-secondary{background:none;color:#555;border:1px solid var(--line);padding:10px 18px;border-radius:20px;cursor:pointer;font-size:13px;margin-top:10px;font-family:inherit}
-  /* 步进器行 */
   .setrow{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
   .setrow:last-child{border-bottom:none}
   .setrow .sl{color:#555}
   .setrow .stepper{display:flex;align-items:center;gap:8px}
   .setrow .stepper button{width:30px;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:#555;cursor:pointer;font-size:14px;margin:0}
   .setrow .stepper .val{min-width:56px;text-align:center;font-weight:600;color:var(--text)}
-  /* 主题卡片 */
   .skins{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .skin-card{border:1px solid var(--line);border-radius:14px;padding:14px;cursor:pointer;background:var(--panel);transition:border-color .15s}
   .skin-card:hover{border-color:#d0d0d0}
@@ -1273,12 +1350,10 @@ HTML_PAGE = r'''<!DOCTYPE html>
   body.skin-ins .skin-card.sel{border-color:#dc2743;box-shadow:inset 0 0 0 1px #dc2743}
   .skin-name{font-size:13px;font-weight:600}
   .skin-desc{font-size:11px;color:var(--dim);margin-top:4px;line-height:1.6}
-  /* 记忆页标签 */
   .tabs{display:flex;gap:8px;margin-bottom:12px}
   .tabs .tab{flex:1;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:#666;font-size:13px;cursor:pointer;font-family:inherit}
   .tabs .tab.active{background:var(--soft);color:var(--text);border-color:#111;font-weight:600}
   body.skin-ins .tabs .tab.active{border-color:#dc2743}
-  /* 调查板 */
   .board-item{display:flex;align-items:center;gap:6px;padding:7px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:var(--panel);font-size:13px}
   .board-item span{flex:1;word-break:break-word}
   .board-item button{background:none;color:#888;border:1px solid var(--line);border-radius:7px;padding:2px 8px;cursor:pointer}
@@ -1286,7 +1361,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .board-add{display:flex;gap:6px}
   .board-add input{flex:1;background:var(--soft);border:1px solid transparent;color:var(--text);padding:8px 12px;border-radius:10px;font-size:13px;outline:none}
   .board-add button{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:0 14px;cursor:pointer;font-size:15px}
-  /* 教程 */
   .tut h3{font-size:13px;font-weight:700;margin-bottom:8px;color:var(--text)}
   .tut p{font-size:13px;line-height:1.9;color:#444;margin-bottom:6px}
   .tut .note{font-size:11px;color:var(--dim)}
@@ -1294,12 +1368,10 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .tuttable td{border-bottom:1px solid var(--line);padding:7px 6px;vertical-align:top;line-height:1.7}
   .tuttable td:first-child{width:118px;color:var(--text);white-space:nowrap}
   .tut code{background:var(--soft);padding:1px 6px;border-radius:5px;font-size:12px;color:#333}
-  /* 长按菜单 */
   #msgMenu{position:fixed;z-index:300;display:none;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 34px rgba(0,0,0,.16);padding:6px;min-width:158px}
   #msgMenu button{display:block;width:100%;text-align:left;background:none;border:none;padding:10px 14px;font-size:13px;border-radius:9px;color:var(--text);cursor:pointer;font-family:inherit}
   #msgMenu button:hover{background:var(--soft)}
   #msgMenu button.danger{color:#c0392b}
-  /* 状态 / 战斗弹层 */
   #statusModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:200;overflow-y:auto;padding:20px}
   .status-box{max-width:520px;margin:0 auto;background:var(--panel);border-radius:18px;padding:18px;border:1px solid var(--line)}
   .status-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
@@ -1317,7 +1389,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .dimtxt{color:var(--dim);font-size:12px}
   .roundtag{color:var(--text);font-weight:400;margin-left:6px}
   .nowline{font-size:12px;color:var(--dim);margin-bottom:8px}
-  /* 参战者卡片：名字一行，DEX/HP 一行 */
   .cpart{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;background:var(--panel)}
   .cpart.cur{border-color:#111;background:var(--soft)}
   body.skin-ins .cpart.cur{border-color:#dc2743}
@@ -1335,7 +1406,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
   .combat-add{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
   .combat-add input{width:100%;background:var(--soft);border:1px solid transparent;color:var(--text);padding:9px 10px;border-radius:9px;font-size:12px;outline:none}
   .combat-add input:first-child{grid-column:span 2}
-  /* 抽屉 */
   #drawerMask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:150}
   #drawer{position:fixed;top:0;left:0;bottom:0;width:250px;background:var(--panel);border-right:1px solid var(--line);z-index:160;transform:translateX(-100%);transition:transform .22s;padding:22px 14px;overflow-y:auto}
   #drawer.open{transform:translateX(0)}
@@ -1471,7 +1541,12 @@ HTML_PAGE = r'''<!DOCTYPE html>
         <h2>模组与备团 · <span id="moduleTeam" style="color:var(--dim);font-size:12px;font-weight:400"></span></h2>
         <div class="module-step"><label>① 把模组全文粘贴到这里（当前存档专属）</label><textarea id="moduleText" placeholder="粘贴模组文本..." style="height:180px"></textarea><button id="btnSaveModule">保存模组</button></div>
         <div class="module-step"><label>② 让 AI 通读模组，生成 KP 带团手册</label><button id="btnPrepareModule">生成带团手册</button><div id="moduleNotes">（还没有带团手册）</div></div>
-        <div class="module-step"><label>③ 当前进度（每次 KP 回复都会看到，用来提醒它带团带到了哪一步）</label><textarea id="moduleProgress" style="height:100px" placeholder="例如：已进入第2章「旧宅」，玩家刚进入一楼客厅，还未发现地下室的暗门。"></textarea><button id="btnSaveProgress">保存进度</button></div>
+        <div class="module-step">
+          <label>③ 当前进度 · 由 KP 自己维护</label>
+          <p style="font-size:11px;color:var(--dim);line-height:1.8;margin-bottom:8px">每轮回复后 KP 会在后台自动更新这段进度，你不用手动写。它只会给 KP 看，用来避免跳步、倒退或重复剧情。</p>
+          <div id="moduleProgress">（还没有进度记录。生成带团手册、正式开始跑团后，KP 会自动记录。）</div>
+          <button id="btnRefreshProgress">让 KP 现在更新一次</button>
+        </div>
       </div>
     </div>
 
@@ -1582,7 +1657,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
             <tr><td><code>.en 侦查</code></td><td>技能成长检定，通常在跑团结束后结算</td></tr>
             <tr><td><code>.ti</code></td><td>临时疯狂（掷 1d10 症状 + 1d10 轮数）</td></tr>
             <tr><td><code>.li</code></td><td>不定性疯狂</td></tr>
-            <tr><td><code>.rh 1d100</code></td><td>暗骰，结果不展示给 KP</td></tr>
+            <tr><td><code>.rh 1d100</code></td><td>暗骰：结果只有 KP 知道，你在对话里只会看到「暗骰完成」</td></tr>
           </table>
           <p class="note">指令结果会以「【玩家操作】.ra 侦查 → 结果」写进对话，KP 不会替你掷骰。</p>
         </div>
@@ -1601,7 +1676,7 @@ HTML_PAGE = r'''<!DOCTYPE html>
           <p><b>角色卡</b>：你的调查员。属性、技能、HP/MP/SAN、武器、背景。</p>
           <p><b>调查板</b>：你自己的笔记，只有你能看，KP 看不到。</p>
           <p><b>记忆</b>：玩家已知情报 + KP 秘密记忆，两份都会给 KP，让它既不忘设定也不剧透。</p>
-          <p><b>模组</b>：粘模组、生成带团手册、写当前进度。</p>
+          <p><b>模组</b>：粘模组、生成带团手册；进度由 KP 自动维护，你不用管。</p>
           <p><b>KP人设</b>：设定 KP 说话风格，全局共用。</p>
           <p><b>伙伴</b>：让另一个 AI 扮演队友，和你一起调查。</p>
           <p><b>存档/团</b>：每个团独立记忆和模组，可导出备份。</p>
@@ -1611,7 +1686,6 @@ HTML_PAGE = r'''<!DOCTYPE html>
           <h3>五、几个小技巧</h3>
           <p>· <b>长按消息</b>（电脑右键）可以编辑、删除、重新 roll、把内容记进调查板。</p>
           <p>· 输入框左边 <b>🎭</b> 让伙伴说话，<b>盾牌</b> 打开状态/战斗面板，手机上是「＋」菜单里。</p>
-          <p>· 每跑一段，记得回「模组」更新一次进度，KP 会照着进度带队，不会跳步。</p>
           <p>· 云部署前一定先「导出全部备份」，免费层重新部署会清档。</p>
         </div>
       </div>
@@ -1844,6 +1918,12 @@ function addMsg(role, text, idx) {
   chatEl.appendChild(r.row); chatEl.scrollTop = chatEl.scrollHeight;
   return r.bubble;
 }
+function addHiddenNotice(idx) {
+  const div = document.createElement('div'); div.className = 'msg sys';
+  div.textContent = '🔒 暗骰完成，结果只有 KP 知道';
+  chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
+  return div;
+}
 function addMsgType(role, text, idx) {
   const full = cleanMd(text);
   if (!appearance.typewriter || role !== 'kp') return addMsg(role, text, idx);
@@ -1864,15 +1944,25 @@ function addTyping() {
   const div = document.createElement('div'); div.className = 'msg typing'; div.textContent = '正在输入…';
   chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight; return div;
 }
+function msgClass(m) {
+  if (m.hidden) return 'sys';
+  if (m.role === 'assistant') return 'kp';
+  if (m.kind === 'dice') return 'kp';
+  if (m.role === 'partner') return 'partner';
+  const c = m.content || '';
+  if (c.indexOf('【玩家操作】') === 0) return 'kp';
+  if (c.indexOf('【') === 0) return 'partner';
+  return 'user';
+}
+function renderMsg(m, i) {
+  if (m.hidden) { addHiddenNotice(i); return; }
+  addMsg(msgClass(m), m.content, i);
+}
 async function refreshChat() {
   const r = await fetch('/api/session'); const s = await r.json();
   chatEl.innerHTML = ''; lastKpIdx = -1;
   if (s.summary) addMsg('sys', '剧情摘要：\n' + s.summary);
-  (s.recent || []).forEach((m, i) => {
-    let cls = 'kp';
-    if (m.role === 'user') cls = ((m.content || '').indexOf('【') === 0) ? 'partner' : 'user';
-    addMsg(cls, m.content, i);
-  });
+  (s.recent || []).forEach((m, i) => renderMsg(m, i));
   chatEl.scrollTop = chatEl.scrollHeight;
 }
 
@@ -1883,7 +1973,7 @@ async function loadSession() {
   const recent = s.recent || [];
   if (recent.length) {
     addMsg('sys', '—— 以下为上次的对话记录 ——');
-    recent.forEach((m, i) => { let cls = 'kp'; if (m.role === 'user') cls = ((m.content || '').indexOf('【') === 0) ? 'partner' : 'user'; addMsg(cls, m.content, i); });
+    recent.forEach((m, i) => renderMsg(m, i));
     addMsg('sys', '—— 记录到此，可以继续了 ——');
   } else {
     addMsg('sys', '已就绪。输入你的行动，按 Enter 发送，点右下角开始让 KP 回复。');
@@ -1894,7 +1984,7 @@ async function send() {
   const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})});
   const data = await r.json();
   input.value = ''; autoGrow();
-  if (data.dice !== undefined) addMsg('kp', '🎲 ' + data.dice, data.idx);
+  if (data.dice !== undefined) addMsg('kp', data.dice, data.idx);
   else addMsg('user', text, data.idx);
 }
 async function kpReply() {
@@ -2108,7 +2198,6 @@ function deleteChar(c) { if (!confirm('确定删除这张角色卡？')) return;
 async function loadChars() { const r = await fetch('/api/characters'); charsData = await r.json(); buildCharUI(); }
 document.getElementById('btnNewChar').onclick = () => { const main = document.getElementById('charMain'); if (main.querySelector('p')) main.innerHTML = ''; const c = emptyChar(); charsData.characters.push(c); charsData.current = c.id; const panel = buildPanel(c); main.appendChild(panel); charPanels[c.id] = panel; showCurrentPanel(); renderCharList(); saveChars(false); main.scrollTop = 0; };
 
-/* ===== 状态 / 伙伴 / 战斗 ===== */
 function loadCombat() { try { const c = JSON.parse(localStorage.getItem('cocCombat') || 'null'); if (c) combat = c; } catch(e) {} }
 function saveCombat() { try { localStorage.setItem('cocCombat', JSON.stringify(combat)); } catch(e) {} }
 function sortedParts() { return combat.participants.slice().sort((a,b) => b.dex - a.dex); }
@@ -2191,7 +2280,6 @@ document.getElementById('btnNextTurn').onclick = () => { const n = combat.partic
 document.getElementById('btnNextRound').onclick = () => { combat.round++; combat.turnIndex = 0; saveCombat(); renderCombat(); };
 document.getElementById('btnClearCombat').onclick = () => { if (!confirm('清空战斗？')) return; combat = {round:1, turnIndex:0, participants:[]}; saveCombat(); renderCombat(); };
 
-/* ===== 长按消息菜单 ===== */
 const msgMenu = document.getElementById('msgMenu');
 let lpTimer = null, lpMoved = false, lpStart = null;
 function hideMenu() { msgMenu.style.display = 'none'; msgMenu.innerHTML = ''; }
@@ -2199,7 +2287,7 @@ function openMsgMenu(x, y, row) {
   const idx = row.dataset.idx !== undefined ? parseInt(row.dataset.idx) : NaN;
   const role = row.dataset.role; const raw = row.dataset.raw || '';
   const items = [];
-  if (raw) items.push(['加入调查板', () => pinToBoard(raw)]);
+  if (raw && role !== 'sys') items.push(['加入调查板', () => pinToBoard(raw)]);
   if (!isNaN(idx)) items.push(['编辑', () => editMsg(idx)]);
   if (role === 'kp' && idx === lastKpIdx) items.push(['重新 roll 这条', () => rerollMsg()]);
   if (!isNaN(idx)) items.push(['删除', () => delMsg(idx), 'danger']);
@@ -2249,14 +2337,21 @@ chatEl.addEventListener('pointercancel', () => { clearTimeout(lpTimer); lpStart 
 chatEl.addEventListener('pointermove', (e) => { if (lpStart && (Math.abs(e.clientX - lpStart.x) > 8 || Math.abs(e.clientY - lpStart.y) > 8)) { lpMoved = true; clearTimeout(lpTimer); } });
 chatEl.addEventListener('contextmenu', (e) => { const row = e.target.closest('.msg-row'); if (row) { e.preventDefault(); openMsgMenu(e.clientX, e.clientY, row); } });
 
-/* ===== 伙伴 / 模组 / 存档 ===== */
 async function loadPartnerGlobal() { const r = await fetch('/api/partner'); partnerCfg = await r.json(); }
 async function loadPartner() { await loadPartnerGlobal(); document.getElementById('partnerEnabled').value = partnerCfg.enabled ? '1' : '0'; const sel = document.getElementById('partnerChar'); sel.innerHTML = ''; charsData.characters.forEach(c => { const opt = document.createElement('option'); opt.value = c.id; opt.textContent = ((c.info && c.info.name) || '（未命名）') + (c.id === charsData.current ? '（当前玩家卡）' : ''); sel.appendChild(opt); }); sel.value = partnerCfg.char_id || ''; document.getElementById('partnerPersona').value = partnerCfg.persona || ''; }
 document.getElementById('partnerSaveBtn').onclick = async () => { const p = { enabled: document.getElementById('partnerEnabled').value === '1', char_id: document.getElementById('partnerChar').value, persona: document.getElementById('partnerPersona').value }; await fetch('/api/partner', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(p)}); partnerCfg = p; alert('伙伴设置已保存'); };
-async function loadModule() { const r = await fetch('/api/module'); const m = await r.json(); document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）'; try { const pr = await fetch('/api/progress'); const pd = await pr.json(); document.getElementById('moduleProgress').value = pd.text || ''; } catch(e) {} try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {} }
+async function loadModule() { const r = await fetch('/api/module'); const m = await r.json(); document.getElementById('moduleText').value = m.text || ''; document.getElementById('moduleNotes').textContent = m.notes || '（还没有带团手册）'; try { const pr = await fetch('/api/progress'); const pd = await pr.json(); document.getElementById('moduleProgress').textContent = pd.text || '（还没有进度记录。生成带团手册、正式开始跑团后，KP 会自动记录。）'; } catch(e) {} try { const sr = await fetch('/api/saves'); const sd = await sr.json(); const cur = (sd.saves||[]).find(s => s.current); document.getElementById('moduleTeam').textContent = cur ? ('当前团：' + cur.name) : ''; } catch(e) {} }
 document.getElementById('btnSaveModule').onclick = async () => { const text = document.getElementById('moduleText').value; await fetch('/api/module/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:text})}); alert('模组已保存到当前团'); };
 document.getElementById('btnPrepareModule').onclick = async () => { document.getElementById('moduleNotes').textContent = '正在生成带团手册...'; const r = await fetch('/api/module/prepare', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const data = await r.json(); if (data.ok) { document.getElementById('moduleNotes').textContent = data.notes; alert('已生成'); } else { document.getElementById('moduleNotes').textContent = '生成失败：' + (data.error || '未知错误'); } };
-document.getElementById('btnSaveProgress').onclick = async () => { await fetch('/api/progress', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text: document.getElementById('moduleProgress').value})}); alert('进度已保存，KP 每次回复都会看到'); };
+document.getElementById('btnRefreshProgress').onclick = async () => {
+  const box = document.getElementById('moduleProgress');
+  const old = box.textContent;
+  box.textContent = '正在让 KP 更新进度…';
+  const r = await fetch('/api/progress/refresh', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const data = await r.json();
+  box.textContent = data.text || old;
+  if (!data.ok && data.error) alert(data.error);
+};
 async function loadSaves() {
   const r = await fetch('/api/saves'); const data = await r.json();
   const el = document.getElementById('saveList'); el.innerHTML = '';
@@ -2358,12 +2453,17 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/module/save": save_module_text(data.get("text", "")); self._json({"ok": True})
         elif self.path == "/api/module/prepare": self._json(prepare_module(load_config()))
         elif self.path == "/api/progress": self._json(set_progress(data.get("text", "")))
+        elif self.path == "/api/progress/refresh": self._json(refresh_progress_now(load_config()))
         elif self.path == "/api/memory": self._json(set_memory(data.get("kp"), data.get("pl")))
         elif self.path == "/api/board": save_board(data); self._json({"ok": True})
         elif self.path == "/api/kp_persona": self._json(set_kp_persona(data.get("persona", "")))
         elif self.path == "/api/restore": self._json(restore_backup(data))
-        elif self.path == "/api/message/edit": self._json(edit_message(data.get("index"), data.get("text")))
-        elif self.path == "/api/message/delete": self._json(delete_message(data.get("index")))
+        elif self.path == "/api/message/edit":
+            r = edit_message(data.get("index"), data.get("text"))
+            self._json(r)
+        elif self.path == "/api/message/delete":
+            r = delete_message(data.get("index"))
+            self._json(r)
         else: self._json({"error": "not found"}, 404)
 
     def log_message(self, *args): pass
@@ -2377,7 +2477,7 @@ if __name__ == "__main__":
     ensure_current_save(); load_session()
     ip = get_local_ip()
     print("=" * 46)
-    print("  CoC AI 跑团助手 已启动（第二十九版 v29）")
+    print("  CoC AI 跑团助手 已启动（第三十版 v30）")
     print(f"  端口：{PORT}")
     if ip: print(f"  局域网手机访问：http://{ip}:{PORT}  (需同一WiFi)")
     print("  关闭本窗口即退出程序")
